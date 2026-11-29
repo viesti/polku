@@ -29,7 +29,7 @@
      ($ music-button)
      ($ :div {:class "pointer-events-none absolute left-4 top-4 rounded-lg bg-slate-900/60 px-4 py-2 text-slate-100"}
         ($ :h1 {:class "text-2xl font-bold"} "Roboland")
-        ($ :p {:class "text-sm opacity-80"} "Pidä hiiren nappia pohjassa ja osoita, minne robotti kävelee. Rullalla zoomaat."))))
+        ($ :p {:class "text-sm opacity-80"} "Pidä hiiren nappia pohjassa ja osoita, minne robotti kävelee. Rullalla zoomaat, ja oikealla napilla vetämällä käännät kuvakulmaa."))))
 
 ;; Polku server URL, set from POLKU_ENDPOINT in shadow-cljs.edn
 (goog-define polku-endpoint "")

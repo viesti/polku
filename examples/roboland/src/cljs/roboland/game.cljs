@@ -232,7 +232,16 @@
 ;; ---------------------------------------------------------------------------
 ;; Game loop
 
-(def camera-offset (THREE/Vector3. 18 20 18))
+;; The camera looks at the robot from `camera-distance` away, from the direction `yaw`
+;; (around the vertical axis) and `pitch` (above the horizon). The start matches the
+;; original diagonal view.
+(def ^:private camera-distance (js/Math.hypot 18 20 18))
+(def ^:private start-yaw (/ js/Math.PI 4))
+(def ^:private start-pitch (js/Math.atan2 20 (js/Math.hypot 18 18)))
+
+(defn- camera-offset [yaw pitch]
+  (let [h (* camera-distance (js/Math.cos pitch))]
+    (THREE/Vector3. (* h (js/Math.sin yaw)) (* camera-distance (js/Math.sin pitch)) (* h (js/Math.cos yaw)))))
 (def walk-speed 5.0)
 (def max-health 100)
 (def ^:private metal-color (THREE/Color. 0xb8c0c8))
@@ -317,6 +326,8 @@
                       (and (> (height-at x z) 0.15)
                            (not (blocked? obstacles x z (.-obstacle bot) (* 0.6 (.-radius bot)))))))
         roamers (spawn-bots scene obstacles bot-free? start)
+        rovers (.filter roamers #(= "rover" (.-kind ^js %)))
+        rover-groups (.map rovers #(.-group ^js %))
         planner (path/make-planner height-at world-size)
         ;; routes keep a margin to obstacles that covers the grid's coarseness
         bot-plan (fn [^js bot]
@@ -332,7 +343,10 @@
         pointer (THREE/Vector2.)
         state #js {:holding false :zoom 1.0 :t 0 :walk 0 :raf nil :last nil
                    :health max-health :respawned -10
-                   :goal nil :carrying nil :down-at 0 :down-x 0 :down-y 0 :side 1}
+                   :goal nil :carrying nil :down-at 0 :down-x 0 :down-y 0 :side 1
+                   ;; camera direction around the robot, turned with the right mouse button
+                   :yaw start-yaw :pitch start-pitch :rotating false :rot-x 0 :rot-y 0
+                   :focus (THREE/Vector3.)}
         ;; Rocks can be piled up: each rock knows the rock under it (`below`) and on top of
         ;; it (`above`). Only the bottom rock of a pile is an obstacle, as wide as the pile's
         ;; widest rock.
@@ -503,10 +517,50 @@
                              (let [^js hit (some (fn [^js h] (when (not= (.-object h) (.-carrying state)) h))
                                                  (.intersectObjects raycaster rocks false))]
                                (when hit (top-of (.-object hit)))))
+        rover-under-pointer (fn []
+                              (.setFromCamera raycaster pointer camera)
+                              (when-let [^js hit (aget (.intersectObjects raycaster rover-groups true) 0)]
+                                (loop [^js o (.-object hit)]
+                                  (when o
+                                    (or (some #(when (identical? (.-group ^js %) o) %) rovers)
+                                        (recur (.-parent o)))))))
+        ;; Riding a rover: state.ride is #js {:bot :phase :t :from}, where the phase is
+        ;; "climb" (getting onto the roof), "ride" or "jump" (jumping back down).
+        roof-point (fn [^js bot]
+                     (.updateMatrixWorld (.-group bot) true)
+                     (.localToWorld (.-tilt bot) (THREE/Vector3. 0 0.73 0.2)))
+        start-climb! (fn [^js bot]
+                       ;; the rover waits while the robot climbs up
+                       (set! (.-wait bot) 1.6)
+                       (set! (.-route bot) nil)
+                       (set! (.-ride state) #js {:bot bot :phase "climb" :t 0
+                                                 :from (.clone (.-position group))}))
+        dismount! (fn []
+                    (let [^js ride (.-ride state)
+                          ^js bot (.-bot ride)
+                          p (.. bot -group -position)
+                          ry (.. bot -group -rotation -y)
+                          fx (js/Math.sin ry) fz (js/Math.cos ry)
+                          ;; beside the rover, or behind or in front of it if that is blocked
+                          spots [[(* 1.3 fz) (* -1.3 fx)] [(* -1.3 fz) (* 1.3 fx)]
+                                 [(* -1.7 fx) (* -1.7 fz)] [(* 1.7 fx) (* 1.7 fz)]]
+                          [ox oz] (or (some (fn [[ox oz]]
+                                              (let [x (+ (.-x p) ox) z (+ (.-z p) oz)]
+                                                (when (and (> (height-at x z) 0.15)
+                                                           (not (blocked? obstacles x z player-obstacle 0.35)))
+                                                  [ox oz])))
+                                            spots)
+                                      (first spots))
+                          x (+ (.-x p) ox) z (+ (.-z p) oz)]
+                      (set! (.-ride state) #js {:bot bot :phase "jump" :t 0
+                                                :from (.clone (.-position group))
+                                                :to (THREE/Vector3. x (height-at x z) z)})))
         on-click (fn []
-                   (let [rock (rock-under-pointer)
+                   (let [rover (rover-under-pointer)
+                         rock (when-not rover (rock-under-pointer))
                          ^js carried (.-carrying state)]
                      (cond
+                       rover (set! (.-goal state) #js {:kind "ride" :bot rover})
                        (and rock (not carried)) (set! (.-goal state) #js {:kind "pickup" :rock rock})
                        (and rock carried) (set! (.-goal state) #js {:kind "stack" :rock rock})
                        carried
@@ -516,6 +570,7 @@
                                (set! (.-goal state) #js {:kind "drop" :x (aget spot 0) :z (aget spot 1)})))))))
         respawn! (fn []
                    (set! (.-goal state) nil)
+                   (set! (.-ride state) nil)
                    (.set (.-position group) (first start) (height-at (first start) (second start)) (second start))
                    (set! (.-health state) max-health)
                    (set! (.-respawned state) (.-t state))
@@ -537,21 +592,45 @@
                               (- (* 2 (/ (- (.-clientX e) (.-left r)) (.-width r))) 1)
                               (+ (* -2 (/ (- (.-clientY e) (.-top r)) (.-height r))) 1))))
         on-down (fn [^js e]
-                  (when (= 0 (.-button e))
+                  (cond
+                    ;; the right button turns the camera
+                    (= 2 (.-button e))
+                    (do (set! (.-rotating state) true)
+                        (set! (.-rot-x state) (.-clientX e))
+                        (set! (.-rot-y state) (.-clientY e))
+                        (set! (.. renderer -domElement -style -cursor) "grabbing")
+                        (.setPointerCapture (.-domElement renderer) (.-pointerId e)))
+                    (not= 0 (.-button e)) nil
+                    ;; any press while riding jumps off
+                    (.-ride state)
+                    (when (= "ride" (.-phase ^js (.-ride state))) (dismount!))
+                    :else
+                    (do
                     (set-pointer e)
                     (set! (.-holding state) true)
                     (set! (.-goal state) nil)
                     (set! (.-down-at state) (.-t state))
                     (set! (.-down-x state) (.-clientX e))
                     (set! (.-down-y state) (.-clientY e))
-                    (.setPointerCapture (.-domElement renderer) (.-pointerId e))))
+                    (.setPointerCapture (.-domElement renderer) (.-pointerId e)))))
         on-move (fn [^js e]
                   (set-pointer e)
-                  (when-not (.-holding state)
+                  (when (.-rotating state)
+                    (let [dx (- (.-clientX e) (.-rot-x state))
+                          dy (- (.-clientY e) (.-rot-y state))]
+                      (set! (.-rot-x state) (.-clientX e))
+                      (set! (.-rot-y state) (.-clientY e))
+                      (set! (.-yaw state) (- (.-yaw state) (* 0.008 dx)))
+                      (set! (.-pitch state) (-> (+ (.-pitch state) (* 0.005 dy)) (max 0.25) (min 1.35)))))
+                  (when-not (or (.-holding state) (.-rotating state))
                     (set! (.. renderer -domElement -style -cursor)
-                          (if (rock-under-pointer) "pointer" ""))))
+                          (if (and (not (.-ride state)) (or (rover-under-pointer) (rock-under-pointer)))
+                            "pointer" ""))))
         on-up (fn [^js e]
-                (when (.-holding state)
+                (when (and (.-rotating state) (or (= 2 (.-button e)) (= "pointercancel" (.-type e))))
+                  (set! (.-rotating state) false)
+                  (set! (.. renderer -domElement -style -cursor) ""))
+                (when (and (.-holding state) (not= 2 (.-button e)))
                   (set! (.-holding state) false)
                   (set! (.-visible marker) false)
                   ;; a short press without dragging is a click: pick up a rock or put one down
@@ -571,7 +650,7 @@
                 (let [dt (if (.-last state) (min 0.05 (/ (- now (.-last state)) 1000)) 0)
                       _ (set! (.-last state) now)
                       t (+ (.-t state) dt)
-                      pos (.-position group)
+                      ^js pos (.-position group)
                       ;; where to walk: the pointer while the button is held, otherwise a
                       ;; clicked rock to pick up or a clicked spot to put the carried rock down
                       ^js goal (.-goal state)
@@ -581,6 +660,10 @@
                         (do (.setFromCamera raycaster pointer camera)
                             (when-let [hit (aget (.intersectObject raycaster terrain) 0)]
                               (let [p (.-point hit)] #js [(.-x p) (.-z p) 0.15])))
+
+                        (and goal (= "ride" (.-kind goal)))
+                        (let [rp (.. goal -bot -group -position)]
+                          #js [(.-x rp) (.-z rp) 1.3])
 
                         (and goal (.-rock goal))
                         (let [^js base (base-of (.-rock goal))
@@ -602,6 +685,7 @@
                             (if (<= dist (aget target 2))
                               (when goal
                                 (case (.-kind goal)
+                                  "ride" (start-climb! (.-bot goal))
                                   "pickup" (pick-up! (top-of (.-rock goal)))
                                   "stack" (put-on! (.-rock goal))
                                   (put-down! (.-x goal) (.-z goal)))
@@ -639,23 +723,70 @@
                       walk (if moving (+ (.-walk state) (* dt 11)) (* (.-walk state) 0.85))
                       swing (if moving (* 0.7 (js/Math.sin walk)) (* (.. (first legs) -rotation -x) 0.8))]
                   (set! (.-t state) t)
-                  (aset player-obstacle 0 (.-x pos))
-                  (aset player-obstacle 1 (.-z pos))
+                  ;; a riding robot is out of everyone's way; the rover is the obstacle
+                  (aset player-obstacle 0 (if (.-ride state) 1e5 (.-x pos)))
+                  (aset player-obstacle 1 (if (.-ride state) 1e5 (.-z pos)))
                   (doseq [bot roamers] (bots/update-bot! bot dt t bot-free? bot-plan height-at))
                   (let [live (.filter effects (fn [f] (f dt)))]
                     (set! (.-length effects) 0)
                     (.apply (.-push effects) effects live))
                   (set! (.-walk state) walk)
-                  (set! (.-y pos) (+ (height-at (.-x pos) (.-z pos))
-                                     (if moving (* 0.06 (js/Math.abs (js/Math.sin walk))) 0)))
-                  (set! (.. (first legs) -rotation -x) swing)
-                  (set! (.. (second legs) -rotation -x) (- swing))
-                  (if (.-carrying state)
-                    ;; arms raised to hold the rock above the head
-                    (do (set! (.. (first arms) -rotation -x) (+ js/Math.PI (* 0.1 swing)))
-                        (set! (.. (second arms) -rotation -x) (- js/Math.PI (* 0.1 swing))))
-                    (do (set! (.. (first arms) -rotation -x) (- swing))
-                        (set! (.. (second arms) -rotation -x) swing)))
+                  (if-let [^js ride (.-ride state)]
+                    (let [^js bot (.-bot ride)
+                          rt (+ (.-t ride) dt)
+                          ^js roof (roof-point bot)
+                          ry (.. bot -group -rotation -y)
+                          arms-up (fn [a]
+                                    (set! (.. (first arms) -rotation -x) a)
+                                    (set! (.. (second arms) -rotation -x) a))
+                          legs-at (fn [a]
+                                    (set! (.. (first legs) -rotation -x) a)
+                                    (set! (.. (second legs) -rotation -x) a))]
+                      (set! (.-t ride) rt)
+                      (case (.-phase ride)
+                        "climb"
+                        ;; hands up onto the roof's edge, then a pull up and over
+                        (let [^js from (.-from ride)
+                              to-bot (js/Math.atan2 (- (.-x roof) (.-x from)) (- (.-z roof) (.-z from)))
+                              f (max 0 (min 1 (/ (- rt 0.45) 0.75)))
+                              e (* f f (- 3 (* 2 f)))]
+                          (set! (.. group -rotation -y)
+                                (+ to-bot (* e (-> (- ry to-bot) (+ js/Math.PI) (mod (* 2 js/Math.PI)) (- js/Math.PI)))))
+                          (arms-up (if (.-carrying state) js/Math.PI (* -2.6 (min 1 (/ rt 0.35)) (- 1 (* 0.8 e)))))
+                          (legs-at (* -1.1 (js/Math.sin (* js/Math.PI f))))
+                          (.lerpVectors pos from roof e)
+                          (set! (.-y pos) (+ (.-y pos) (* 0.5 (js/Math.sin (* js/Math.PI f)))))
+                          (when (>= f 1) (set! (.-phase ride) "ride")))
+
+                        "ride"
+                        (do (.copy pos roof)
+                            (set! (.. group -rotation -y) ry)
+                            (arms-up (if (.-carrying state) js/Math.PI (* -0.25 (js/Math.sin (* t 3)))))
+                            (legs-at 0))
+
+                        "jump"
+                        (let [^js to (.-to ride)
+                              f (min 1 (/ rt 0.5))]
+                          (.lerpVectors pos roof to f)
+                          (set! (.-y pos) (+ (.-y pos) (* 1.0 (js/Math.sin (* js/Math.PI f)))))
+                          (set! (.. group -rotation -y)
+                                (js/Math.atan2 (- (.-x to) (.-x roof)) (- (.-z to) (.-z roof))))
+                          (arms-up (if (.-carrying state) js/Math.PI -1.4))
+                          (legs-at (* 0.5 (js/Math.sin (* js/Math.PI f))))
+                          (when (>= f 1)
+                            (.copy pos to)
+                            (set! (.-ride state) nil)))))
+                    (do
+                      (set! (.-y pos) (+ (height-at (.-x pos) (.-z pos))
+                                         (if moving (* 0.06 (js/Math.abs (js/Math.sin walk))) 0)))
+                      (set! (.. (first legs) -rotation -x) swing)
+                      (set! (.. (second legs) -rotation -x) (- swing))
+                      (if (.-carrying state)
+                        ;; arms raised to hold the rock above the head
+                        (do (set! (.. (first arms) -rotation -x) (+ js/Math.PI (* 0.1 swing)))
+                            (set! (.. (second arms) -rotation -x) (- js/Math.PI (* 0.1 swing))))
+                        (do (set! (.. (first arms) -rotation -x) (- swing))
+                            (set! (.. (second arms) -rotation -x) swing)))))
                   (set! (.. head -rotation -z) (* 0.05 (js/Math.sin (* t 1.7))))
                   ;; water rusts the robot; dry land slowly repairs it
                   (let [depth (water-depth (.-x pos) (.-z pos))
@@ -691,11 +822,12 @@
                   (.set (.. marker -scale) 1 1 1)
                   (.multiplyScalar (.. marker -scale) (+ 1 (* 0.15 (js/Math.sin (* t 8)))))
                   ;; camera follows the robot smoothly
-                  (let [cam-target (.add (.clone pos) camera-offset)]
-                    (.lerp (.-position camera) cam-target (min 1 (* 5 dt)))
+                  (let [^js focus (.-focus state)]
+                    (.lerp focus pos (min 1 (* 5 dt)))
+                    (.copy (.-position camera) (.add (camera-offset (.-yaw state) (.-pitch state)) focus))
+                    (.lookAt camera focus)
                     (.set (.-position sun) (+ (.-x pos) 15) 30 (+ (.-z pos) 8))
-                    (.set (.. sun -target -position) (.-x pos) (.-y pos) (.-z pos))
-                    (.lookAt camera (.sub (.clone (.-position camera)) camera-offset)))
+                    (.set (.. sun -target -position) (.-x pos) (.-y pos) (.-z pos)))
                   (.render renderer scene camera)
                   (set! (.-raf state) (js/requestAnimationFrame frame))))]
     (.setPixelRatio renderer (min 2 js/devicePixelRatio))
@@ -711,7 +843,7 @@
       (set! (.-far sc) 100))
     (.add scene sun (.-target sun) terrain (make-water) (make-sea-floor) group marker)
     (.set (.-position group) (first start) (height-at (first start) (second start)) (second start))
-    (.copy (.-position camera) (.add (.clone (.-position group)) camera-offset))
+    (.copy ^js (.-focus state) (.-position group))
     (let [el (.-domElement renderer)]
       (set! (.. el -style -display) "block")
       (set! (.. el -style -touchAction) "none")
