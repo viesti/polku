@@ -344,9 +344,12 @@
                             (recur (.. r -userData -above) (max w (rock-radius r)))
                             (aset (.. base -userData -obstacle) 2 w))))
         box (THREE/Box3.)
-        ;; moves a spot out of the rocks lying on the ground so that a rock of radius r
-        ;; placed there just touches them
-        free-spot (fn [x z r]
+        ;; moves a spot out of the rocks and houses on the ground so that something of
+        ;; radius r placed there just touches them. A rock placed with `nest` sits a little
+        ;; into the rocks next to it, so that no gap shows between them.
+        nest-factor 0.8
+        rock-entry? (fn [^js o] (some? (.. ^js (aget o 3) -userData -size)))
+        free-spot (fn [x z r & [nest]]
                     (loop [n 0 x x z z]
                       (let [[x z moved]
                             (reduce (fn [[x z moved] ^js o]
@@ -354,7 +357,8 @@
                                         [x z moved]
                                         (let [dx (- x (aget o 0)) dz (- z (aget o 1))
                                               d (js/Math.hypot dx dz)
-                                              need (+ r (aget o 2))]
+                                              need (* (+ r (aget o 2))
+                                                      (if (and nest (rock-entry? o)) nest-factor 1))]
                                           (if (< d need)
                                             (let [a (if (< d 0.001) (* 6.283 (js/Math.random)) (js/Math.atan2 dx dz))]
                                               [(+ (aget o 0) (* need (js/Math.sin a)))
@@ -363,24 +367,42 @@
                                             [x z moved]))))
                                     [x z false] obstacles)]
                         (if (and moved (< n 12)) (recur (inc n) x z) #js [x z]))))
+        ;; where a carried rock of radius r lands when put down at x, z: a rock dropped
+        ;; less than its own width from another rock slides against it
+        drop-spot (fn [x z r]
+                    (let [^js o (reduce (fn [^js best ^js o]
+                                          (if (and (aget o 3) (rock-entry? o)
+                                                   (or (nil? best)
+                                                       (< (js/Math.hypot (- x (aget o 0)) (- z (aget o 1)))
+                                                          (js/Math.hypot (- x (aget best 0)) (- z (aget best 1))))))
+                                            o best))
+                                        nil obstacles)
+                          [x z] (if-not o
+                                  [x z]
+                                  (let [dx (- x (aget o 0)) dz (- z (aget o 1))
+                                        d (max 0.001 (js/Math.hypot dx dz))
+                                        touch (* nest-factor (+ r (aget o 2)))]
+                                    (if (< touch d (+ touch (max 1 (* 2 r))))
+                                      [(+ (aget o 0) (* touch (/ dx d))) (+ (aget o 1) (* touch (/ dz d)))]
+                                      [x z])))]
+                      (free-spot x z r true)))
         effects (array)
         pile-of (fn [^js base]
                   (loop [^js r base acc (array)]
                     (if r (recur (.. r -userData -above) (doto acc (.push r))) acc)))
-        carried-count (fn [pile] (count (filter #(.. ^js % -userData -carried) pile)))
-        ;; turns the robot's rock group into a house once it holds 10 carried rocks
+        ;; turns a group of 10 or more touching rocks into a house. It runs only when the
+        ;; robot puts a rock down, so the island's own rocks never become houses by themselves.
         check-house!
         (fn [^js rock]
           (let [bases (.filter rocks (fn [^js r]
                                        (and (identical? (.-parent r) scene)
                                             (not (.. r -userData -below))
-                                            (.. r -userData -obstacle)
-                                            (pos? (carried-count (pile-of r))))))
+                                            (.. r -userData -obstacle))))
                 start (base-of rock)
                 touching? (fn [^js a ^js b]
                             (let [oa (.. a -userData -obstacle) ob (.. b -userData -obstacle)]
                               (<= (js/Math.hypot (- (aget oa 0) (aget ob 0)) (- (aget oa 1) (aget ob 1)))
-                                  (+ (aget oa 2) (aget ob 2) 0.2))))
+                                  (+ (aget oa 2) (aget ob 2) 0.5))))
                 [members links]
                 (loop [queue [start] seen #{start} links []]
                   (if-let [a (first queue)]
@@ -390,7 +412,7 @@
                              (into links (for [b new] [a b]))))
                     [seen links]))]
             (when (and (some #(identical? % start) bases)
-                       (>= (reduce + (map #(carried-count (pile-of %)) members)) 10))
+                       (>= (reduce + (map #(.-length (pile-of %)) members)) 10))
               (let [info (fn [^js b]
                            (let [o (.. b -userData -obstacle)]
                              #js {:x (aget o 0) :z (aget o 1) :r (aget o 2) :count (.-length (pile-of b))}))
@@ -444,14 +466,13 @@
                        (let [i (.indexOf obstacles (.. rock -userData -obstacle))]
                          (when (>= i 0) (.splice obstacles i 1))
                          (set! (.. rock -userData -obstacle) nil)))
-                     (set! (.. rock -userData -carried) true)
                      (.add group rock)
                      (.set (.-position rock) 0 (+ 2.2 (* 0.35 s)) 0)
                      (set! (.-carrying state) rock)))
         put-down! (fn [x z]
                     (let [^js rock (.-carrying state)
                           s (.. rock -userData -size)
-                          spot (free-spot x z (rock-radius rock))
+                          spot (drop-spot x z (rock-radius rock))
                           x (aget spot 0) z (aget spot 1)]
                       (.add scene rock)
                       (.set (.-position rock) x (ground-rock-y x z s) z)
@@ -491,7 +512,7 @@
                        carried
                        (do (.setFromCamera raycaster pointer camera)
                            (when-let [^js hit (aget (.intersectObject raycaster terrain) 0)]
-                             (let [spot (free-spot (.. hit -point -x) (.. hit -point -z) (rock-radius carried))]
+                             (let [spot (drop-spot (.. hit -point -x) (.. hit -point -z) (rock-radius carried))]
                                (set! (.-goal state) #js {:kind "drop" :x (aget spot 0) :z (aget spot 1)})))))))
         respawn! (fn []
                    (set! (.-goal state) nil)
