@@ -341,7 +341,7 @@
         marker (make-marker)
         raycaster (THREE/Raycaster.)
         pointer (THREE/Vector2.)
-        state #js {:holding false :zoom 1.0 :t 0 :walk 0 :raf nil :last nil
+        ^js state #js {:holding false :zoom 1.0 :t 0 :walk 0 :raf nil :last nil
                    :health max-health :respawned -10
                    :goal nil :carrying nil :down-at 0 :down-x 0 :down-y 0 :side 1
                    ;; camera direction around the robot, turned with the right mouse button
