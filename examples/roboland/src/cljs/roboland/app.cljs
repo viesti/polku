@@ -1,7 +1,8 @@
 (ns roboland.app
   (:require [polku.client.core :as polku]
             [roboland.game :as game]
-            [uix.core :refer [$ defui use-effect use-ref]]
+            [roboland.music :as music]
+            [uix.core :refer [$ defui use-effect use-ref use-state]]
             [uix.dom]))
 
 (defui world []
@@ -11,12 +12,21 @@
      [])
     ($ :div {:ref container :class "absolute inset-0"})))
 
+(defui music-button []
+  (let [[muted? set-muted!] (use-state (music/muted?))]
+    ($ :button {:class (str "absolute right-4 top-4 rounded-lg bg-slate-900/60 px-4 py-2 text-lg font-bold hover:bg-slate-900/80 "
+                            (if muted? "text-slate-100/40 line-through" "text-slate-100"))
+                :title (if muted? "Musiikki päälle" "Musiikki pois")
+                :on-click #(do (.blur (.-currentTarget %)) (set-muted! (music/toggle-muted!)))}
+       "♪ Musiikki")))
+
 ;; Bumped on every reload so the 3D world restarts with the new code
 (defonce reloads (atom 0))
 
 (defui app [{:keys [reload]}]
   ($ :main {:class "fixed inset-0 overflow-hidden bg-sky-200 select-none"}
      ($ world {:key reload})
+     ($ music-button)
      ($ :div {:class "pointer-events-none absolute left-4 top-4 rounded-lg bg-slate-900/60 px-4 py-2 text-slate-100"}
         ($ :h1 {:class "text-2xl font-bold"} "Roboland")
         ($ :p {:class "text-sm opacity-80"} "Pidä hiiren nappia pohjassa ja osoita, minne robotti kävelee. Rullalla zoomaat."))))

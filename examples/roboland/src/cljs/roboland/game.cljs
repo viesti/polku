@@ -1,7 +1,8 @@
 (ns roboland.game
   "Isometric 3D world rendered with three.js: terrain, trees, rocks and a robot that walks
   towards the pointer while the mouse button is held down."
-  (:require ["three" :as THREE]))
+  (:require ["three" :as THREE]
+            [roboland.bots :as bots]))
 
 ;; ---------------------------------------------------------------------------
 ;; Terrain height
@@ -214,13 +215,41 @@
 (defn- water-depth [x z]
   (max 0 (- water-level (height-at x z))))
 
-(defn- blocked? [obstacles x z]
+(defn- out-of-bounds? [x z]
   (or (> (js/Math.abs x) (- (/ world-size 2) 1))
-      (> (js/Math.abs z) (- (/ world-size 2) 1))
-      (some (fn [o]
-              (let [dx (- x (aget o 0)) dz (- z (aget o 1)) r (+ 0.35 (aget o 2))]
-                (< (+ (* dx dx) (* dz dz)) (* r r))))
-            obstacles)))
+      (> (js/Math.abs z) (- (/ world-size 2) 1))))
+
+(defn- blocked?
+  "True when something of `radius` (default the player robot's) at x, z would hit an
+  obstacle other than `self`."
+  ([obstacles x z] (blocked? obstacles x z nil 0.35))
+  ([obstacles x z self radius]
+   (or (out-of-bounds? x z)
+       (some (fn [o]
+               (and (not (identical? o self))
+                    (let [dx (- x (aget o 0)) dz (- z (aget o 1)) r (+ radius (aget o 2))]
+                      (< (+ (* dx dx) (* dz dz)) (* r r)))))
+             obstacles))))
+
+(defn- spawn-bots
+  "Places three robots of each kind on free ground away from the start."
+  [scene obstacles free? [sx sz]]
+  (let [result (array)]
+    (doseq [[k kind] (map-indexed vector bots/kinds)
+            n (range 3)]
+      (let [seed (+ (* 10 k) n)
+            [x z] (or (first (for [i (range 200)
+                                   :let [x (* world-size 0.8 (- (hash2 seed (+ i 0.37)) 0.5))
+                                         z (* world-size 0.8 (- (hash2 (+ i 0.71) seed) 0.5))]
+                                   :when (and (> (js/Math.hypot (- x sx) (- z sz)) 6)
+                                              (free? #js {:radius 1} x z))]
+                               [x z]))
+                      [sx sz])
+            ^js bot (bots/make-bot kind x z seed)]
+        (.add scene (.-group bot))
+        (when-not (.-flying bot) (.push obstacles (.-obstacle bot)))
+        (.push result bot)))
+    result))
 
 (defn- make-hud
   "Health bar and speech bubble that float above the robot."
@@ -254,6 +283,14 @@
         terrain (make-terrain)
         [obstacles rocks] (scatter scene)
         start (start-position obstacles)
+        ;; the player robot is an obstacle for the roaming robots too
+        player-obstacle (let [o #js [(first start) (second start) 0.35]] (.push obstacles o) o)
+        bot-free? (fn [^js bot x z]
+                    (if (.-flying bot)
+                      (not (out-of-bounds? x z))
+                      (and (> (height-at x z) 0.15)
+                           (not (blocked? obstacles x z (.-obstacle bot) (* 0.6 (.-radius bot)))))))
+        roamers (spawn-bots scene obstacles bot-free? start)
         {:keys [group head bulb legs arms ^js metal]} (make-robot)
         {:keys [^js root ^js bubble ^js bar ^js fill]} (make-hud)
         head-pos (THREE/Vector3.)
@@ -396,7 +433,8 @@
                                                        look (max step 0.3)]
                                                    (when-not (blocked? obstacles
                                                                        (+ (.-x pos) (* look sx))
-                                                                       (+ (.-z pos) (* look sz)))
+                                                                       (+ (.-z pos) (* look sz))
+                                                                       player-obstacle 0.35)
                                                      a)))
                                                [0 0.5 -0.5 1.0 -1.0 1.5 -1.5 2.0 -2.0])]
                                 (if free
@@ -411,6 +449,9 @@
                       walk (if moving (+ (.-walk state) (* dt 11)) (* (.-walk state) 0.85))
                       swing (if moving (* 0.7 (js/Math.sin walk)) (* (.. (first legs) -rotation -x) 0.8))]
                   (set! (.-t state) t)
+                  (aset player-obstacle 0 (.-x pos))
+                  (aset player-obstacle 1 (.-z pos))
+                  (doseq [bot roamers] (bots/update-bot! bot dt t bot-free? height-at))
                   (set! (.-walk state) walk)
                   (set! (.-y pos) (+ (height-at (.-x pos) (.-z pos))
                                      (if moving (* 0.06 (js/Math.abs (js/Math.sin walk))) 0)))
