@@ -47,23 +47,6 @@ When the proxy forwards `/polku/*` to port 4877 and `/shadow/*` to port 9730 (re
 POLKU_ENDPOINT=/polku SHADOW_DEVTOOLS_URL=https://<host>/shadow POLKU_ORIGIN=https://<host> npm run dev
 ```
 
-With Caddy:
-
-```caddy
-@roboland host roboland.<domain>
-handle @roboland {
-	handle_path /polku/* {
-		reverse_proxy localhost:4877
-	}
-	handle_path /shadow/* {
-		reverse_proxy localhost:9730
-	}
-	handle {
-		reverse_proxy localhost:3100
-	}
-}
-```
-
 `POLKU_ENDPOINT` sets the address the widget sends to, and bin/shadow-watch passes `SHADOW_DEVTOOLS_URL` to shadow-cljs as the live reload address. Without `POLKU_ORIGIN`, the Polku server answers the widget's requests with 403. All three are read when `npm run dev` starts, so restart it to change them.
 
 ## Keep changing it
