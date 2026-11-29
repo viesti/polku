@@ -3,6 +3,7 @@
   towards the pointer while the mouse button is held down."
   (:require ["three" :as THREE]
             [roboland.bots :as bots]
+            [roboland.house :as house]
             [roboland.path :as path]))
 
 ;; ---------------------------------------------------------------------------
@@ -362,6 +363,78 @@
                                             [x z moved]))))
                                     [x z false] obstacles)]
                         (if (and moved (< n 12)) (recur (inc n) x z) #js [x z]))))
+        effects (array)
+        pile-of (fn [^js base]
+                  (loop [^js r base acc (array)]
+                    (if r (recur (.. r -userData -above) (doto acc (.push r))) acc)))
+        carried-count (fn [pile] (count (filter #(.. ^js % -userData -carried) pile)))
+        ;; turns the robot's rock group into a house once it holds 10 carried rocks
+        check-house!
+        (fn [^js rock]
+          (let [bases (.filter rocks (fn [^js r]
+                                       (and (identical? (.-parent r) scene)
+                                            (not (.. r -userData -below))
+                                            (.. r -userData -obstacle)
+                                            (pos? (carried-count (pile-of r))))))
+                start (base-of rock)
+                touching? (fn [^js a ^js b]
+                            (let [oa (.. a -userData -obstacle) ob (.. b -userData -obstacle)]
+                              (<= (js/Math.hypot (- (aget oa 0) (aget ob 0)) (- (aget oa 1) (aget ob 1)))
+                                  (+ (aget oa 2) (aget ob 2) 0.2))))
+                [members links]
+                (loop [queue [start] seen #{start} links []]
+                  (if-let [a (first queue)]
+                    (let [near (filter #(and (not (identical? % a)) (touching? a %)) bases)
+                          new (remove seen near)]
+                      (recur (into (vec (rest queue)) new) (into seen new)
+                             (into links (for [b new] [a b]))))
+                    [seen links]))]
+            (when (and (some #(identical? % start) bases)
+                       (>= (reduce + (map #(carried-count (pile-of %)) members)) 10))
+              (let [info (fn [^js b]
+                           (let [o (.. b -userData -obstacle)]
+                             #js {:x (aget o 0) :z (aget o 1) :r (aget o 2) :count (.-length (pile-of b))}))
+                    infos (into {} (map (fn [b] [b (info b)]) members))
+                    pos (.-position group)
+                    ^js built (house/build height-at (into-array (vals infos))
+                                           (map (fn [[a b]] [(infos a) (infos b)]) links)
+                                           [(.-x pos) (.-z pos)])
+                    ^js hg (.-group built)
+                    cells (.-cells built)]
+                ;; the rocks go away and the house takes their place as an obstacle
+                (doseq [b members ^js r (pile-of b)]
+                  (.removeFromParent r)
+                  (let [i (.indexOf rocks r)] (when (>= i 0) (.splice rocks i 1))))
+                (doseq [b members]
+                  (let [i (.indexOf obstacles (.. ^js b -userData -obstacle))]
+                    (when (>= i 0) (.splice obstacles i 1))))
+                (doseq [c cells] (.push obstacles #js [(aget c 0) (aget c 1) 0.72 hg]))
+                (.add scene hg)
+                ;; anyone standing where the house now is steps outside it
+                (let [out! (fn [^js p r]
+                             (let [spot (free-spot (.-x p) (.-z p) r)]
+                               (set! (.-x p) (aget spot 0))
+                               (set! (.-z p) (aget spot 1))))]
+                  (out! pos 0.4)
+                  (set! (.-y pos) (height-at (.-x pos) (.-z pos)))
+                  (doseq [^js bot roamers :when (not (.-flying bot))]
+                    (let [p (.. bot -group -position)]
+                      (out! p (* 0.6 (.-radius bot)))
+                      (aset (.-obstacle bot) 0 (.-x p))
+                      (aset (.-obstacle bot) 1 (.-z p))
+                      (set! (.-route bot) nil))))
+                ;; the house rises out of a puff of dust
+                (let [n (.-length cells)
+                      cx (/ (reduce + (map #(aget % 0) cells)) n)
+                      cz (/ (reduce + (map #(aget % 1) cells)) n)
+                      age (atom 0)]
+                  (.push effects (house/make-dust scene cx (height-at cx cz) cz))
+                  (set! (.. hg -scale -y) 0.01)
+                  (.push effects (fn [dt]
+                                   (let [t (swap! age + dt)
+                                         f (min 1 (/ t 0.9))]
+                                     (set! (.. hg -scale -y) (max 0.01 (- 1 (js/Math.pow (- 1 f) 3))))
+                                     (< t 0.9)))))))))
         pick-up! (fn [^js rock]
                    (let [s (.. rock -userData -size)]
                      (if-let [^js below (.. rock -userData -below)]
@@ -371,6 +444,7 @@
                        (let [i (.indexOf obstacles (.. rock -userData -obstacle))]
                          (when (>= i 0) (.splice obstacles i 1))
                          (set! (.. rock -userData -obstacle) nil)))
+                     (set! (.. rock -userData -carried) true)
                      (.add group rock)
                      (.set (.-position rock) 0 (+ 2.2 (* 0.35 s)) 0)
                      (set! (.-carrying state) rock)))
@@ -384,7 +458,8 @@
                       (let [o (rock-obstacle rock)]
                         (set! (.. rock -userData -obstacle) o)
                         (.push obstacles o))
-                      (set! (.-carrying state) nil)))
+                      (set! (.-carrying state) nil)
+                      (check-house! rock)))
         ;; puts the carried rock on top of a pile, resting on the top rock
         put-on! (fn [^js pile]
                   (let [^js rock (.-carrying state)
@@ -400,7 +475,8 @@
                     (set! (.. top -userData -above) rock)
                     (set! (.. rock -userData -below) top)
                     (refresh-pile! (base-of top))
-                    (set! (.-carrying state) nil)))
+                    (set! (.-carrying state) nil)
+                    (check-house! rock)))
         rock-under-pointer (fn []
                              (.setFromCamera raycaster pointer camera)
                              (let [^js hit (some (fn [^js h] (when (not= (.-object h) (.-carrying state)) h))
@@ -545,6 +621,9 @@
                   (aset player-obstacle 0 (.-x pos))
                   (aset player-obstacle 1 (.-z pos))
                   (doseq [bot roamers] (bots/update-bot! bot dt t bot-free? bot-plan height-at))
+                  (let [live (.filter effects (fn [f] (f dt)))]
+                    (set! (.-length effects) 0)
+                    (.apply (.-push effects) effects live))
                   (set! (.-walk state) walk)
                   (set! (.-y pos) (+ (height-at (.-x pos) (.-z pos))
                                      (if moving (* 0.06 (js/Math.abs (js/Math.sin walk))) 0)))
