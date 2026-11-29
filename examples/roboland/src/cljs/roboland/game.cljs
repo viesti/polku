@@ -345,7 +345,7 @@
                    :health max-health :respawned -10
                    :goal nil :carrying nil :down-at 0 :down-x 0 :down-y 0 :side 1
                    ;; camera direction around the robot, turned with the right mouse button
-                   :yaw start-yaw :pitch start-pitch :rotating false :rot-x 0 :rot-y 0
+                   :yaw start-yaw :pitch start-pitch :rotating false :rot-button 2 :rot-x 0 :rot-y 0
                    :focus (THREE/Vector3.)}
         ;; Rocks can be piled up: each rock knows the rock under it (`below`) and on top of
         ;; it (`above`). Only the bottom rock of a pile is an obstacle, as wide as the pile's
@@ -593,9 +593,13 @@
                               (+ (* -2 (/ (- (.-clientY e) (.-top r)) (.-height r))) 1))))
         on-down (fn [^js e]
                   (cond
-                    ;; the right button turns the camera
-                    (= 2 (.-button e))
+                    ;; the right button turns the camera. Macs often have no right button
+                    ;; (a trackpad, or Ctrl-click, which arrives as the main button), so a
+                    ;; drag with Option or Ctrl held turns it too
+                    (or (= 2 (.-button e))
+                        (and (= 0 (.-button e)) (or (.-altKey e) (.-ctrlKey e))))
                     (do (set! (.-rotating state) true)
+                        (set! (.-rot-button state) (.-button e))
                         (set! (.-rot-x state) (.-clientX e))
                         (set! (.-rot-y state) (.-clientY e))
                         (set! (.. renderer -domElement -style -cursor) "grabbing")
@@ -627,10 +631,11 @@
                           (if (and (not (.-ride state)) (or (rover-under-pointer) (rock-under-pointer)))
                             "pointer" ""))))
         on-up (fn [^js e]
-                (when (and (.-rotating state) (or (= 2 (.-button e)) (= "pointercancel" (.-type e))))
+                (when (and (.-rotating state)
+                           (or (= (.-rot-button state) (.-button e)) (= "pointercancel" (.-type e))))
                   (set! (.-rotating state) false)
                   (set! (.. renderer -domElement -style -cursor) ""))
-                (when (and (.-holding state) (not= 2 (.-button e)))
+                (when (and (.-holding state) (zero? (.-button e)))
                   (set! (.-holding state) false)
                   (set! (.-visible marker) false)
                   ;; a short press without dragging is a click: pick up a rock or put one down
@@ -642,10 +647,15 @@
                     (on-click))))
         on-wheel (fn [^js e]
                    (.preventDefault e)
-                   (set! (.-zoom camera)
-                         (-> (* (.-zoom camera) (js/Math.exp (* -0.001 (.-deltaY e))))
-                             (max 0.4) (min 3.5)))
-                   (.updateProjectionMatrix camera))
+                   ;; a sideways two-finger swipe on a trackpad turns the camera; a pinch
+                   ;; arrives as a wheel event with Ctrl held and zooms like the wheel
+                   (if (and (not (.-ctrlKey e))
+                            (> (js/Math.abs (.-deltaX e)) (js/Math.abs (.-deltaY e))))
+                     (set! (.-yaw state) (- (.-yaw state) (* 0.005 (.-deltaX e))))
+                     (do (set! (.-zoom camera)
+                               (-> (* (.-zoom camera) (js/Math.exp (* -0.001 (.-deltaY e))))
+                                   (max 0.4) (min 3.5)))
+                         (.updateProjectionMatrix camera))))
         frame (fn frame [now]
                 (let [dt (if (.-last state) (min 0.05 (/ (- now (.-last state)) 1000)) 0)
                       _ (set! (.-last state) now)
