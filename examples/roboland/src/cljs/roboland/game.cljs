@@ -2,7 +2,8 @@
   "Isometric 3D world rendered with three.js: terrain, trees, rocks and a robot that walks
   towards the pointer while the mouse button is held down."
   (:require ["three" :as THREE]
-            [roboland.bots :as bots]))
+            [roboland.bots :as bots]
+            [roboland.path :as path]))
 
 ;; ---------------------------------------------------------------------------
 ;; Terrain height
@@ -123,11 +124,33 @@
     (.set (.-scale m) 1 (+ 0.6 (* 0.4 (hash2 x 1))) 1)
     m))
 
+(defn- rock-radius [^js rock] (* 0.45 (.. rock -userData -size)))
+
 (defn- rock-obstacle
   "Obstacle entry for a rock lying on the ground: #js [x z radius rock]."
   [^js rock]
   (let [p (.-position rock)]
-    #js [(.-x p) (.-z p) (* 0.45 (.. rock -userData -size)) rock]))
+    #js [(.-x p) (.-z p) (rock-radius rock) rock]))
+
+(defn- ground-rock-y [x z s] (+ (height-at x z) (* 0.15 s)))
+
+(defn- separate-rocks!
+  "Pushes apart rocks that were scattered inside each other, so that they just touch."
+  [rocks]
+  (dotimes [_ 8]
+    (doseq [^js a rocks ^js b rocks
+            :when (< (.-id a) (.-id b))]
+      (let [pa (.-position a) pb (.-position b)
+            dx (- (.-x pb) (.-x pa)) dz (- (.-z pb) (.-z pa))
+            d (max 0.001 (js/Math.hypot dx dz))
+            gap (- (+ (rock-radius a) (rock-radius b)) d)]
+        (when (pos? gap)
+          (let [ux (/ dx d) uz (/ dz d) h (/ gap 2)]
+            (set! (.-x pa) (- (.-x pa) (* ux h))) (set! (.-z pa) (- (.-z pa) (* uz h)))
+            (set! (.-x pb) (+ (.-x pb) (* ux h))) (set! (.-z pb) (+ (.-z pb) (* uz h))))))))
+  (doseq [^js r rocks]
+    (let [p (.-position r)]
+      (set! (.-y p) (ground-rock-y (.-x p) (.-z p) (.. r -userData -size))))))
 
 (defn- scatter
   "Adds trees and rocks to the scene. Returns [obstacles rocks]."
@@ -150,10 +173,12 @@
                 rock (make-rock x z s)]
             (set! (.. rock -userData -size) s)
             (.add scene rock)
-            (.push rocks rock)
-            (let [o (rock-obstacle rock)]
-              (set! (.. rock -userData -obstacle) o)
-              (.push obstacles o))))))
+            (.push rocks rock)))))
+    (separate-rocks! rocks)
+    (doseq [^js rock rocks]
+      (let [o (rock-obstacle rock)]
+        (set! (.. rock -userData -obstacle) o)
+        (.push obstacles o)))
     [obstacles rocks]))
 
 ;; ---------------------------------------------------------------------------
@@ -291,6 +316,13 @@
                       (and (> (height-at x z) 0.15)
                            (not (blocked? obstacles x z (.-obstacle bot) (* 0.6 (.-radius bot)))))))
         roamers (spawn-bots scene obstacles bot-free? start)
+        planner (path/make-planner height-at world-size)
+        ;; routes keep a margin to obstacles that covers the grid's coarseness
+        bot-plan (fn [^js bot]
+                   (let [p (.. bot -group -position)]
+                     (path/wander-route planner obstacles (.-obstacle bot)
+                                        (+ 0.5 (* 0.6 (.-radius bot)))
+                                        (.-x p) (.-z p))))
         {:keys [group head bulb legs arms ^js metal]} (make-robot)
         {:keys [^js root ^js bubble ^js bar ^js fill]} (make-hud)
         head-pos (THREE/Vector3.)
@@ -300,34 +332,91 @@
         state #js {:holding false :zoom 1.0 :t 0 :walk 0 :raf nil :last nil
                    :health max-health :respawned -10
                    :goal nil :carrying nil :down-at 0 :down-x 0 :down-y 0 :side 1}
+        ;; Rocks can be piled up: each rock knows the rock under it (`below`) and on top of
+        ;; it (`above`). Only the bottom rock of a pile is an obstacle, as wide as the pile's
+        ;; widest rock.
+        top-of (fn [^js rock] (if-let [a (.. rock -userData -above)] (recur a) rock))
+        base-of (fn [^js rock] (if-let [b (.. rock -userData -below)] (recur b) rock))
+        refresh-pile! (fn [^js base]
+                        (loop [^js r base w 0]
+                          (if r
+                            (recur (.. r -userData -above) (max w (rock-radius r)))
+                            (aset (.. base -userData -obstacle) 2 w))))
+        box (THREE/Box3.)
+        ;; moves a spot out of the rocks lying on the ground so that a rock of radius r
+        ;; placed there just touches them
+        free-spot (fn [x z r]
+                    (loop [n 0 x x z z]
+                      (let [[x z moved]
+                            (reduce (fn [[x z moved] ^js o]
+                                      (if-not (aget o 3)
+                                        [x z moved]
+                                        (let [dx (- x (aget o 0)) dz (- z (aget o 1))
+                                              d (js/Math.hypot dx dz)
+                                              need (+ r (aget o 2))]
+                                          (if (< d need)
+                                            (let [a (if (< d 0.001) (* 6.283 (js/Math.random)) (js/Math.atan2 dx dz))]
+                                              [(+ (aget o 0) (* need (js/Math.sin a)))
+                                               (+ (aget o 1) (* need (js/Math.cos a)))
+                                               true])
+                                            [x z moved]))))
+                                    [x z false] obstacles)]
+                        (if (and moved (< n 12)) (recur (inc n) x z) #js [x z]))))
         pick-up! (fn [^js rock]
                    (let [s (.. rock -userData -size)]
-                     (let [i (.indexOf obstacles (.. rock -userData -obstacle))]
-                       (when (>= i 0) (.splice obstacles i 1)))
+                     (if-let [^js below (.. rock -userData -below)]
+                       (do (set! (.. below -userData -above) nil)
+                           (set! (.. rock -userData -below) nil)
+                           (refresh-pile! (base-of below)))
+                       (let [i (.indexOf obstacles (.. rock -userData -obstacle))]
+                         (when (>= i 0) (.splice obstacles i 1))
+                         (set! (.. rock -userData -obstacle) nil)))
                      (.add group rock)
                      (.set (.-position rock) 0 (+ 2.2 (* 0.35 s)) 0)
                      (set! (.-carrying state) rock)))
         put-down! (fn [x z]
                     (let [^js rock (.-carrying state)
-                          s (.. rock -userData -size)]
+                          s (.. rock -userData -size)
+                          spot (free-spot x z (rock-radius rock))
+                          x (aget spot 0) z (aget spot 1)]
                       (.add scene rock)
-                      (.set (.-position rock) x (+ (height-at x z) (* 0.15 s)) z)
+                      (.set (.-position rock) x (ground-rock-y x z s) z)
                       (let [o (rock-obstacle rock)]
                         (set! (.. rock -userData -obstacle) o)
                         (.push obstacles o))
                       (set! (.-carrying state) nil)))
+        ;; puts the carried rock on top of a pile, resting on the top rock
+        put-on! (fn [^js pile]
+                  (let [^js rock (.-carrying state)
+                        ^js top (top-of pile)
+                        p (.-position rock)
+                        tp (.-position top)]
+                    (.add scene rock)
+                    (.set p (.-x tp) 0 (.-z tp))
+                    (.setFromObject box rock true)
+                    (let [lift (- (.. box -min -y))]
+                      (.setFromObject box top true)
+                      (set! (.-y p) (+ (.. box -max -y) lift (* -0.06 (.. rock -userData -size)))))
+                    (set! (.. top -userData -above) rock)
+                    (set! (.. rock -userData -below) top)
+                    (refresh-pile! (base-of top))
+                    (set! (.-carrying state) nil)))
         rock-under-pointer (fn []
                              (.setFromCamera raycaster pointer camera)
-                             (let [^js hit (aget (.intersectObjects raycaster rocks false) 0)]
-                               (when (and hit (not= (.-object hit) (.-carrying state)))
-                                 (.-object hit))))
+                             (let [^js hit (some (fn [^js h] (when (not= (.-object h) (.-carrying state)) h))
+                                                 (.intersectObjects raycaster rocks false))]
+                               (when hit (top-of (.-object hit)))))
         on-click (fn []
-                   (if-let [rock (and (not (.-carrying state)) (rock-under-pointer))]
-                     (set! (.-goal state) #js {:kind "pickup" :rock rock})
-                     (when (.-carrying state)
-                       (.setFromCamera raycaster pointer camera)
-                       (when-let [^js hit (aget (.intersectObject raycaster terrain) 0)]
-                         (set! (.-goal state) #js {:kind "drop" :x (.. hit -point -x) :z (.. hit -point -z)})))))
+                   (let [rock (rock-under-pointer)
+                         ^js carried (.-carrying state)]
+                     (cond
+                       (and rock (not carried)) (set! (.-goal state) #js {:kind "pickup" :rock rock})
+                       (and rock carried) (set! (.-goal state) #js {:kind "stack" :rock rock})
+                       carried
+                       (do (.setFromCamera raycaster pointer camera)
+                           (when-let [^js hit (aget (.intersectObject raycaster terrain) 0)]
+                             (let [spot (free-spot (.. hit -point -x) (.. hit -point -z) (rock-radius carried))]
+                               (set! (.-goal state) #js {:kind "drop" :x (aget spot 0) :z (aget spot 1)})))))))
         respawn! (fn []
                    (set! (.-goal state) nil)
                    (.set (.-position group) (first start) (height-at (first start) (second start)) (second start))
@@ -363,7 +452,7 @@
                   (set-pointer e)
                   (when-not (.-holding state)
                     (set! (.. renderer -domElement -style -cursor)
-                          (if (and (not (.-carrying state)) (rock-under-pointer)) "pointer" ""))))
+                          (if (rock-under-pointer) "pointer" ""))))
         on-up (fn [^js e]
                 (when (.-holding state)
                   (set! (.-holding state) false)
@@ -396,9 +485,12 @@
                             (when-let [hit (aget (.intersectObject raycaster terrain) 0)]
                               (let [p (.-point hit)] #js [(.-x p) (.-z p) 0.15])))
 
-                        (and goal (= "pickup" (.-kind goal)))
-                        (let [rp (.. goal -rock -position)]
-                          #js [(.-x rp) (.-z rp) (+ 0.85 (* 0.45 (.. goal -rock -userData -size)))])
+                        (and goal (.-rock goal))
+                        (let [^js base (base-of (.-rock goal))
+                              rp (.-position base)]
+                          #js [(.-x rp) (.-z rp)
+                               (+ (if (= "stack" (.-kind goal)) 0.95 0.85)
+                                  (aget (.. base -userData -obstacle) 2))])
 
                         goal
                         #js [(.-x goal) (.-z goal)
@@ -412,8 +504,9 @@
                             (set! (.-visible marker) true)
                             (if (<= dist (aget target 2))
                               (when goal
-                                (if (= "pickup" (.-kind goal))
-                                  (pick-up! (.-rock goal))
+                                (case (.-kind goal)
+                                  "pickup" (pick-up! (top-of (.-rock goal)))
+                                  "stack" (put-on! (.-rock goal))
                                   (put-down! (.-x goal) (.-z goal)))
                                 (set! (.-goal state) nil)
                                 (set! (.-visible marker) false)
@@ -451,7 +544,7 @@
                   (set! (.-t state) t)
                   (aset player-obstacle 0 (.-x pos))
                   (aset player-obstacle 1 (.-z pos))
-                  (doseq [bot roamers] (bots/update-bot! bot dt t bot-free? height-at))
+                  (doseq [bot roamers] (bots/update-bot! bot dt t bot-free? bot-plan height-at))
                   (set! (.-walk state) walk)
                   (set! (.-y pos) (+ (height-at (.-x pos) (.-z pos))
                                      (if moving (* 0.06 (js/Math.abs (js/Math.sin walk))) 0)))

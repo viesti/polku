@@ -1,7 +1,7 @@
 (ns roboland.bots
   "Robots that roam the island on their own: a four-wheeled rover, a ball robot balancing on
   one wheel and a hovering drone. Each one picks a destination, travels there, looks around
-  for a while and picks a new one."
+  for a while and picks a new one. The ground robots follow routes from `roboland.path`."
   (:require ["three" :as THREE]))
 
 (defn- lambert [color] (THREE/MeshLambertMaterial. #js {:color color :flatShading true}))
@@ -101,6 +101,8 @@
     (set! (.-stuck bot) 0)
     (set! (.-roll bot) 0)
     (set! (.-moving bot) 0)
+    (set! (.-route bot) nil)
+    (set! (.-ri bot) 0)
     (.set (.. bot -group -position) x 0 z)
     (set! (.. bot -group -rotation -y) (* 6.28 (js/Math.random)))
     ;; obstacle entry other robots and the player steer around: #js [x z radius]
@@ -127,10 +129,69 @@
   (let [diff (-> (- target current) (+ js/Math.PI) (mod (* 2 js/Math.PI)) (- js/Math.PI))]
     (+ current (* diff (min 1 amount)))))
 
+(defn- step-towards!
+  "Takes one step towards x, z, veering a little around robots in the way.
+  Returns true if the robot moved."
+  [^js bot dt free? x z]
+  (let [g (.-group bot)
+        p (.-position g)
+        heading (js/Math.atan2 (- x (.-x p)) (- z (.-z p)))
+        step (min (* (.-speed bot) dt) (js/Math.hypot (- x (.-x p)) (- z (.-z p))))
+        look (max step 0.3)
+        free (some (fn [turn]
+                     (let [a (+ heading turn)]
+                       (when (free? bot
+                                    (+ (.-x p) (* look (js/Math.sin a)))
+                                    (+ (.-z p) (* look (js/Math.cos a))))
+                         a)))
+                   [0 0.4 -0.4 0.8 -0.8])]
+    (when free
+      (set! (.. g -rotation -y) (turn-towards (.. g -rotation -y) free (* 8 dt)))
+      (set! (.-x p) (+ (.-x p) (* step (js/Math.sin free))))
+      (set! (.-z p) (+ (.-z p) (* step (js/Math.cos free))))
+      true)))
+
+(defn- follow-route!
+  "Moves a ground robot along its planned route. When the route is done it looks around for
+  a while and then asks `plan` for a new one. If something stays in the way, it gives up
+  the route after a moment and plans another. Returns true if the robot moved."
+  [^js bot dt free? plan]
+  (let [p (.. bot -group -position)
+        ^js route (.-route bot)]
+    (cond
+      (> (.-wait bot) 0)
+      (do (set! (.-wait bot) (- (.-wait bot) dt))
+          (when (<= (.-wait bot) 0)
+            (set! (.-route bot) (plan bot))
+            (set! (.-ri bot) 0)
+            (set! (.-stuck bot) 0)
+            ;; boxed in completely: try again a little later
+            (when-not (.-route bot) (set! (.-wait bot) (+ 1 (js/Math.random)))))
+          false)
+
+      (nil? route)
+      (do (set! (.-wait bot) (+ 1 (* 4 (js/Math.random)))) false)
+
+      :else
+      (let [^js wp (aget route (.-ri bot))
+            d (js/Math.hypot (- (aget wp 0) (.-x p)) (- (aget wp 1) (.-z p)))]
+        (if (< d 0.25)
+          (do (set! (.-ri bot) (inc (.-ri bot)))
+              (when (>= (.-ri bot) (.-length route)) (set! (.-route bot) nil))
+              true)
+          (if (step-towards! bot dt free? (aget wp 0) (aget wp 1))
+            (do (set! (.-stuck bot) 0) true)
+            (do (set! (.-stuck bot) (+ (.-stuck bot) dt))
+                ;; someone is in the way: wait a moment, then plan a new route
+                (when (> (.-stuck bot) 0.8)
+                  (set! (.-route bot) nil)
+                  (set! (.-wait bot) (+ 0.3 (* 0.5 (js/Math.random)))))
+                false)))))))
+
 (defn update-bot!
   "Moves and animates one robot. `free?` says whether the robot may stand at x, z;
-  `height-at` gives the ground height."
-  [^js bot dt t free? height-at]
+  `plan` returns a new route for a ground robot; `height-at` gives the ground height."
+  [^js bot dt t free? plan height-at]
   (let [g (.-group bot)
         p (.-position g)
         dx (- (.-tx bot) (.-x p))
@@ -139,6 +200,9 @@
         flying (.-flying bot)
         moving
         (cond
+          (not flying)
+          (follow-route! bot dt free? plan)
+
           (> (.-wait bot) 0)
           (do (set! (.-wait bot) (- (.-wait bot) dt))
               (when (<= (.-wait bot) 0) (pick-target! bot free?))
