@@ -42,16 +42,18 @@
   (let [r (/ (js/Math.sqrt (+ (* x x) (* z z))) (* 0.5 world-size))
         ;; lower the edges so the island is surrounded by water
         edge (* 6 (js/Math.pow (max 0 (- r 0.6)) 1.5))
-        ;; beyond the starting square the island drops into the sea
-        rim (* 4 (max 0 (- (max (js/Math.abs x) (js/Math.abs z)) 38)))]
+        ;; near the old map's edge the island slopes gently into the sea
+        rim (* 20 (js/Math.pow (max 0 (- r 0.95)) 1.5))]
     (max -8 (- (* (- n 0.75) 9) edge -1.2 rim))))
 
 ;; Land that rises from the sea as the player builds houses, in the order it rose:
 ;; #js {:cx :cz :r :biome :rise}, `rise` going from 0 (under the sea) to 1.
 (def ^:private lands (array))
-;; half the width of the square the terrain covers
-(def ^:private extent #js {:half (/ world-size 2)})
 (def ^:private cell-step (/ world-size segments))
+;; the starting terrain reaches past the island's shores, so they slope into the sea
+(def ^:private start-half (* 67 cell-step))
+;; half the width of the square the terrain covers
+(def ^:private extent #js {:half start-half})
 (def ^:private land-radius 28)
 
 (defn- land-weight
@@ -584,7 +586,7 @@
   "Starts the game in the container element. Returns a function that stops it."
   [^js container]
   (set! (.-length lands) 0)
-  (set! (.-half extent) (/ world-size 2))
+  (set! (.-half extent) start-half)
   (let [renderer (THREE/WebGLRenderer. #js {:antialias true})
         scene (THREE/Scene.)
         camera (THREE/OrthographicCamera. -1 1 1 -1 0.1 500)
@@ -603,7 +605,7 @@
         roamers (spawn-bots scene obstacles bot-free? start)
         rovers (.filter roamers #(= "rover" (.-kind ^js %)))
         rover-groups (.map rovers #(.-group ^js %))
-        planner (volatile! (path/make-planner height-at world-size))
+        planner (volatile! (path/make-planner height-at (* 2 (.-half extent))))
         ;; routes keep a margin to obstacles that covers the grid's coarseness
         bot-plan (fn [^js bot]
                    (let [p (.. bot -group -position)]
@@ -623,7 +625,9 @@
                    :yaw start-yaw :pitch start-pitch :rotating false :rot-button 2 :rot-x 0 :rot-y 0
                    :focus (THREE/Vector3.)
                    ;; houses built, expansions waiting for the current one to finish rising
-                   :houses 0 :pending 0 :rising nil}
+                   :houses 0 :pending 0 :rising nil
+                   ;; 0..1, how steeply the robot is walking uphill
+                   :climb 0}
         counter (let [el (js/document.createElement "div")]
                   (set! (.-className el) "pointer-events-none absolute right-4 top-16 rounded-lg bg-slate-900/60 px-3 py-1.5 text-sm font-bold text-slate-100")
                   el)
@@ -1057,9 +1061,19 @@
                                 (set! (.-visible marker) false)
                                 false)
                               (let [depth (water-depth (.-x pos) (.-z pos))
+                                    ;; uphill the robot slows down with the steepness, to a
+                                    ;; third of its speed on the steepest slopes
+                                    here (height-at (.-x pos) (.-z pos))
+                                    grade (/ (- (height-at (+ (.-x pos) (* 0.4 (/ dx dist)))
+                                                           (+ (.-z pos) (* 0.4 (/ dz dist))))
+                                                here)
+                                             0.4)
+                                    climb (clamp01 (/ grade 1.8))
+                                    _ (set! (.-climb state) (+ (.-climb state) (* (- climb (.-climb state)) (min 1 (* 6 dt)))))
                                     speed (* walk-speed
                                              (if (.-carrying state) 0.8 1)
-                                             (if (> depth 0.1) (max 0.4 (- 0.75 (* 0.1 depth))) 1))
+                                             (if (> depth 0.1) (max 0.4 (- 0.75 (* 0.1 depth))) 1)
+                                             (- 1 (* 0.67 (.-climb state))))
                                     step (min dist (* speed dt))
                                     heading (js/Math.atan2 dx dz)
                                     side (.-side state)
@@ -1084,8 +1098,13 @@
                                     (set! (.-z pos) (+ (.-z pos) (* step (js/Math.cos free))))
                                     true)
                                   (do (set! (.-side state) (- side)) false))))))
-                      walk (if moving (+ (.-walk state) (* dt 11)) (* (.-walk state) 0.85))
-                      swing (if moving (* 0.7 (js/Math.sin walk)) (* (.. (first legs) -rotation -x) 0.8))]
+                      _ (when-not moving (set! (.-climb state) (* (.-climb state) (- 1 (min 1 (* 6 dt))))))
+                      climb (.-climb state)
+                      ;; climbing: slower, shorter steps
+                      walk (if moving (+ (.-walk state) (* dt 11 (- 1 (* 0.4 climb)))) (* (.-walk state) 0.85))
+                      swing (if moving (* 0.7 (- 1 (* 0.4 climb)) (js/Math.sin walk)) (* (.. (first legs) -rotation -x) 0.8))]
+                  ;; and a lean into the slope
+                  (set! (.. group -rotation -x) (if (.-ride state) 0 (* 0.3 climb)))
                   (set! (.-t state) t)
                   ;; a riding robot is out of everyone's way; the rover is the obstacle
                   (aset player-obstacle 0 (if (.-ride state) 1e5 (.-x pos)))
@@ -1206,6 +1225,8 @@
       (set! (.-top sc) 25) (set! (.-bottom sc) -25)
       (set! (.-far sc) 100))
     (.add scene sun (.-target sun) terrain (make-water) (make-sea-floor) group marker)
+    ;; turn first, then lean forward along the robot's own heading
+    (set! (.. group -rotation -order) "YXZ")
     (.set (.-position group) (first start) (height-at (first start) (second start)) (second start))
     (.copy ^js (.-focus state) (.-position group))
     (let [el (.-domElement renderer)]
