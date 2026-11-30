@@ -15,7 +15,7 @@ The app opens at http://localhost:3100.
 
 ## Ports
 
-Roboland uses its own ports so it can run next to [Mine Valley](../terraria-clone), which uses 3000, 9630 and 4777:
+Roboland uses these ports:
 
 | Port | What |
 | --- | --- |

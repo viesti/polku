@@ -1,5 +1,4 @@
-;; Ports are chosen so that Roboland runs next to Mine Valley (examples/terraria-clone), which
-;; uses 3000 (app), 9630 (shadow-cljs) and 4777 (Polku):
+;; Ports:
 ;;   3100  the app, served by shadow-cljs's built-in dev server
 ;;   9730  shadow-cljs server: live reload websocket and the shadow-cljs UI
 ;;   9731  shadow-cljs nREPL

@@ -1,5 +1,5 @@
 (ns roboland.music
-  "Plays the looping background music with the Web Audio API, as Mine Valley does.
+  "Plays the looping background music with the Web Audio API.
   Browsers start audio only after a click or key press, so the music begins with the first one.")
 
 (def ^:private base "audio/roboland-loop")

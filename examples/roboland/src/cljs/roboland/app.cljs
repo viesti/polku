@@ -35,8 +35,7 @@
 (goog-define polku-endpoint "")
 
 (defn- polku-url
-  "POLKU_ENDPOINT when set, otherwise port 4877 on the host that served the page. Polku's own
-  default is port 4777, which Mine Valley uses."
+  "POLKU_ENDPOINT when set, otherwise port 4877 on the host that served the page."
   []
   (if (seq polku-endpoint)
     polku-endpoint

@@ -31,7 +31,7 @@ Commands that name a path outside this directory as an argument, even `curl -o /
 
 `npm run dev` starts shadow-cljs, the Tailwind watcher and the Polku ingest server. Their combined output is in `.dev.log`. If the page does not load, check whether it is running before changing code.
 
-The ports differ from Polku's defaults so that Roboland runs next to Mine Valley (`examples/terraria-clone`):
+Roboland uses these ports:
 
 | Port | What |
 | --- | --- |
