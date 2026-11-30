@@ -26,19 +26,6 @@ Roboland uses its own ports so it can run next to [Mine Valley](../terraria-clon
 
 All of them listen on localhost only.
 
-## Run it next to Mine Valley
-
-Polku's widget saves by committing every change in the repository and can switch the checkout to another branch from its History panel. Two examples driven from the same checkout would commit and switch each other's files, so run Roboland from a clone of its own:
-
-```sh
-git clone <this repository> ~/projects/polku-roboland
-cd ~/projects/polku-roboland/examples/roboland
-npm install
-npm run dev
-```
-
-Start its agent in the same directory with `npm run agent`. Each checkout has its own `.polku` workspace, git index and branch.
-
 ## Behind a reverse proxy on one HTTPS name
 
 When the proxy forwards `/polku/*` to port 4877 and `/shadow/*` to port 9730 (removing the prefix), and everything else to port 3100, start with

@@ -34,14 +34,85 @@
       (recur (inc i) (* amp 0.5) (* freq 2.0)
              (+ sum (* amp (value-noise (* x freq) (* y freq))))))))
 
+(defn- clamp01 [t] (max 0 (min 1 t)))
+
+(defn- island-height
+  "Height of the starting island, `n` being the noise at x, z."
+  [x z n]
+  (let [r (/ (js/Math.sqrt (+ (* x x) (* z z))) (* 0.5 world-size))
+        ;; lower the edges so the island is surrounded by water
+        edge (* 6 (js/Math.pow (max 0 (- r 0.6)) 1.5))
+        ;; beyond the starting square the island drops into the sea
+        rim (* 4 (max 0 (- (max (js/Math.abs x) (js/Math.abs z)) 38)))]
+    (max -8 (- (* (- n 0.75) 9) edge -1.2 rim))))
+
+;; Land that rises from the sea as the player builds houses, in the order it rose:
+;; #js {:cx :cz :r :biome :rise}, `rise` going from 0 (under the sea) to 1.
+(def ^:private lands (array))
+;; half the width of the square the terrain covers
+(def ^:private extent #js {:half (/ world-size 2)})
+(def ^:private cell-step (/ world-size segments))
+(def ^:private land-radius 28)
+
+(defn- land-weight
+  "How much the land `l` shapes the ground at x, z, 0..1. Its weight fades towards the
+  land's rim and towards the starting island, so that the biomes blend into each other."
+  [^js l x z]
+  (let [d (/ (js/Math.hypot (- x (.-cx l)) (- z (.-cz l))) (.-r l))]
+    (if (>= d 1)
+      0
+      (* (smooth (clamp01 (/ (- 1 d) 0.45)))
+         (smooth (clamp01 (/ (- (js/Math.hypot x z) 24) 12)))))))
+
+(defn- biome-height [^js l x z n]
+  (let [d (/ (js/Math.hypot (- x (.-cx l)) (- z (.-cz l))) (.-r l))
+        edge (* 9 (js/Math.pow (max 0 (- d 0.6)) 1.5))]
+    (- (case (.-biome l)
+         ;; ridges of high peaks that grow taller away from the old island
+         "mountains"
+         (let [ridge (fn [s o]
+                       (let [v (- 1 (js/Math.abs (- (* 2 (value-noise (+ (* x s) o) (- (* z s) o))) 1)))]
+                         (* v v)))
+               peaks (+ (* 0.7 (ridge 0.08 17.3)) (* 0.3 (ridge 0.17 5.1)))
+               core (* (smooth (clamp01 (/ (- 0.75 d) 0.45)))
+                       (smooth (clamp01 (/ (- (js/Math.hypot x z) 28) 12))))]
+           (+ 1.2 (* (- n 0.6) 4) (* 18 peaks core)))
+         ;; jungle: low, rolling and green
+         (+ 1.3 (* (- n 0.6) 3.5)))
+       edge)))
+
+(defn- weight-sum [x z k]
+  (loop [i 0 s 0]
+    (if (< i k) (recur (inc i) (+ s (land-weight (aget lands i) x z))) s)))
+
+(defn- height-with
+  "Terrain height at x, z with the first `k` lands risen from the sea."
+  [x z k]
+  (let [n (fbm (* x 0.06) (* z 0.06))
+        h0 (island-height x z n)
+        wsum (if (pos? k) (weight-sum x z k) 0)]
+    (if (zero? wsum)
+      h0
+      (let [norm (/ 1 (max 1 wsum))]
+        (loop [i 0 acc h0]
+          (if (< i k)
+            (let [^js l (aget lands i) w (land-weight l x z)]
+              (recur (inc i) (if (pos? w) (+ acc (* w norm (- (biome-height l x z n) h0))) acc)))
+            ;; new land only rises, it never sinks the island
+            (max h0 acc)))))))
+
 (defn height-at
   "Terrain height at world position x, z."
   [x z]
-  (let [n (fbm (* x 0.06) (* z 0.06))
-        r (/ (js/Math.sqrt (+ (* x x) (* z z))) (* 0.5 world-size))
-        ;; lower the edges so the island is surrounded by water
-        edge (* 6 (js/Math.pow (max 0 (- r 0.6)) 1.5))]
-    (- (* (- n 0.75) 9) edge -1.2)))
+  (let [k (.-length lands)]
+    (if (zero? k)
+      (height-with x z 0)
+      (let [^js l (aget lands (dec k))
+            e (.-rise l)]
+        (if (>= e 1)
+          (height-with x z k)
+          (let [a (height-with x z (dec k))]
+            (if (<= e 0) a (+ a (* e (- (height-with x z k) a))))))))))
 
 (def ^:private deep-water (THREE/Color. 0x0f3a66))
 
@@ -57,30 +128,142 @@
     :else      (.setHex out 0xf2f2f2)) ; snow
   out)
 
-(defn- make-terrain []
-  (let [geom (.toNonIndexed (THREE/PlaneGeometry. world-size world-size segments segments))
+(defn- biome-color [biome h ^js out]
+  (if (< h water-level)
+    (terrain-color h out)
+    (case biome
+      "mountains"
+      (cond (< h 0.25) (.setHex out 0xb9ae94) ; gravel
+            (< h 1.6)  (.setHex out 0x6f9a4a) ; alpine meadow
+            (< h 3.0)  (.setHex out 0x6b7f52) ; scrub
+            (< h 6.5)  (.setHex out 0x86817c) ; rock
+            (< h 8.5)  (.setHex out 0x9d9893) ; pale rock
+            :else      (.setHex out 0xf4f6f8)) ; snow
+      (cond (< h 0.3)  (.setHex out 0xcfbf86) ; sand
+            (< h 1.6)  (.setHex out 0x3e9c3c) ; lush grass
+            (< h 3.2)  (.setHex out 0x2f8034) ; jungle floor
+            (< h 5.0)  (.setHex out 0x22662a) ; deep jungle
+            :else      (.setHex out 0x5b6b4a)))) ; mossy rock
+  out)
+
+(def ^:private biome-tint (THREE/Color.))
+
+(defn- ground-color
+  "Colour of ground of height h at x, z, with the first k lands risen."
+  [x z h k ^js out]
+  (terrain-color h out)
+  (let [wsum (if (and (pos? k) (>= h water-level)) (weight-sum x z k) 0)]
+    (when (pos? wsum)
+      (let [norm (/ 1 (max 1 wsum))
+            keep (- 1 (* wsum norm))]
+        (loop [i 0 r (* keep (.-r out)) g (* keep (.-g out)) b (* keep (.-b out))]
+          (if (< i k)
+            (let [^js l (aget lands i) w (* norm (land-weight l x z))]
+              (if (pos? w)
+                (do (biome-color (.-biome l) h biome-tint)
+                    (recur (inc i) (+ r (* w (.-r biome-tint))) (+ g (* w (.-g biome-tint)))
+                           (+ b (* w (.-b biome-tint)))))
+                (recur (inc i) r g b)))
+            (.setRGB out r g b))))))
+  out)
+
+(defn- triangle-color!
+  "Colours triangle t (whose vertices have heights ha hb hc) into `colors`."
+  [^js pos colors t ha hb hc k ^js c]
+  (let [i (* 3 t)
+        x (/ (+ (.getX pos i) (.getX pos (+ i 1)) (.getX pos (+ i 2))) 3)
+        z (/ (+ (.getZ pos i) (.getZ pos (+ i 1)) (.getZ pos (+ i 2))) 3)
+        h (/ (+ ha hb hc) 3)
+        jitter (if (< h water-level) 0 (* 0.06 (- (hash2 (js/Math.round (* 3 x)) (+ 7 (js/Math.round (* 3 z)))) 0.5)))]
+    (ground-color x z h k c)
+    (.offsetHSL c 0 0 jitter)
+    (dotimes [v 3]
+      (aset colors (+ (* 3 (+ i v)) 0) (.-r c))
+      (aset colors (+ (* 3 (+ i v)) 1) (.-g c))
+      (aset colors (+ (* 3 (+ i v)) 2) (.-b c)))))
+
+(defn- make-terrain-geometry
+  "Low-poly ground covering the current extent, with the first k lands risen."
+  [k]
+  (let [half (.-half extent)
+        segs (js/Math.round (/ (* 2 half) cell-step))
+        size (* segs cell-step)
+        geom (.toNonIndexed (THREE/PlaneGeometry. size size segs segs))
         _ (.rotateX geom (- (/ js/Math.PI 2)))
         pos (.. geom -attributes -position)
         n (.-count pos)
+        cols (inc segs)
+        grid-of (fn [v] (js/Math.round (/ (+ v half) cell-step)))
+        heights (js/Float32Array. (* cols cols))
         colors (js/Float32Array. (* 3 n))
         c (THREE/Color.)]
-    (dotimes [i n]
-      (.setY pos i (height-at (.getX pos i) (.getZ pos i))))
+    (dotimes [j cols]
+      (dotimes [i cols]
+        (aset heights (+ i (* j cols))
+              (height-with (- (* i cell-step) half) (- (* j cell-step) half) k))))
+    (dotimes [v n]
+      (.setY pos v (aget heights (+ (grid-of (.getX pos v)) (* cols (grid-of (.getZ pos v)))))))
     ;; one colour per triangle for a low-poly look
-    (doseq [t (range (/ n 3))]
-      (let [i (* 3 t)
-            h (/ (+ (.getY pos i) (.getY pos (+ i 1)) (.getY pos (+ i 2))) 3)
-            jitter (if (< h water-level) 0 (* 0.06 (- (hash2 t 7) 0.5)))]
-        (terrain-color h c)
-        (.offsetHSL c 0 0 jitter)
-        (dotimes [k 3]
-          (aset colors (+ (* 3 (+ i k)) 0) (.-r c))
-          (aset colors (+ (* 3 (+ i k)) 1) (.-g c))
-          (aset colors (+ (* 3 (+ i k)) 2) (.-b c)))))
+    (dotimes [t (/ n 3)]
+      (let [i (* 3 t)]
+        (triangle-color! pos colors t (.getY pos i) (.getY pos (+ i 1)) (.getY pos (+ i 2)) k c)))
     (.setAttribute geom "color" (THREE/BufferAttribute. colors 3))
     (.computeVertexNormals geom)
-    (doto (THREE/Mesh. geom (THREE/MeshLambertMaterial. #js {:vertexColors true :flatShading true}))
-      (set! -receiveShadow true))))
+    geom))
+
+(defn- make-terrain []
+  (doto (THREE/Mesh. (make-terrain-geometry 0)
+                     (THREE/MeshLambertMaterial. #js {:vertexColors true :flatShading true}))
+    (set! -receiveShadow true)))
+
+(defn- prepare-rise
+  "Start and end heights and colours of the triangles that land `l` (the k-th) changes."
+  [^js geom ^js l k]
+  (let [pos (.. geom -attributes -position)
+        colors (.. geom -attributes -color -array)
+        reach (+ (.-r l) 1)
+        tris (array)]
+    (dotimes [t (/ (.-count pos) 3)]
+      (let [i (* 3 t)]
+        (when (and (< (js/Math.abs (- (.getX pos i) (.-cx l))) reach)
+                   (< (js/Math.abs (- (.getZ pos i) (.-cz l))) reach))
+          (.push tris t))))
+    (let [m (.-length tris)
+          from (js/Float32Array. (* 3 m)) to (js/Float32Array. (* 3 m))
+          cfrom (js/Float32Array. (* 9 m)) cto (js/Float32Array. (* 9 m))
+          scratch (js/Float32Array. (.-length colors))
+          c (THREE/Color.)]
+      (dotimes [q m]
+        (let [t (aget tris q) i (* 3 t)]
+          (dotimes [v 3]
+            (aset from (+ (* 3 q) v) (.getY pos (+ i v)))
+            (aset to (+ (* 3 q) v) (height-with (.getX pos (+ i v)) (.getZ pos (+ i v)) (inc k))))
+          (triangle-color! pos scratch t (aget to (* 3 q)) (aget to (+ (* 3 q) 1)) (aget to (+ (* 3 q) 2))
+                           (inc k) c)
+          (dotimes [o 9]
+            (aset cfrom (+ (* 9 q) o) (aget colors (+ (* 9 t) o)))
+            (aset cto (+ (* 9 q) o) (aget scratch (+ (* 9 t) o))))))
+      #js {:tris tris :from from :to to :cfrom cfrom :cto cto})))
+
+(defn- apply-rise!
+  "Moves the changed triangles `e` (0..1) of the way from their start to their end."
+  [^js geom ^js rise e]
+  (let [pos (.. geom -attributes -position)
+        parr (.-array pos)
+        col (.. geom -attributes -color)
+        carr (.-array col)
+        tris (.-tris rise) from (.-from rise) to (.-to rise)
+        cfrom (.-cfrom rise) cto (.-cto rise)]
+    (dotimes [q (.-length tris)]
+      (let [t (aget tris q)]
+        (dotimes [v 3]
+          (let [a (aget from (+ (* 3 q) v))]
+            (aset parr (+ (* 3 (+ (* 3 t) v)) 1) (+ a (* e (- (aget to (+ (* 3 q) v)) a))))))
+        (dotimes [o 9]
+          (let [a (aget cfrom (+ (* 9 q) o))]
+            (aset carr (+ (* 9 t) o) (+ a (* e (- (aget cto (+ (* 9 q) o)) a))))))))
+    (set! (.-needsUpdate pos) true)
+    (set! (.-needsUpdate col) true)))
 
 (defn- make-water []
   (let [geom (doto (THREE/PlaneGeometry. 400 400) (.rotateX (- (/ js/Math.PI 2))))
@@ -115,6 +298,50 @@
     (.set (.-position trunk) 0 (* 0.4 s) 0)
     (.set (.-position crown) 0 (* 1.6 s) 0)
     (.add g trunk crown)
+    (.set (.-position g) x (height-at x z) z)
+    g))
+
+(defn- make-jungle-tree
+  "A broadleaf tree with a crown of three green blobs."
+  [x z s seed]
+  (let [g (THREE/Group.)
+        trunk (shadowed (THREE/Mesh. (THREE/CylinderGeometry. (* 0.14 s) (* 0.22 s) (* 1.6 s) 6)
+                                     (lambert 0x6b4a2b)))
+        greens [0x2e8b3a 0x3d9a40 0x23702c]]
+    (.set (.-position trunk) 0 (* 0.8 s) 0)
+    (.add g trunk)
+    (dotimes [i 3]
+      (let [c (shadowed (THREE/Mesh. (THREE/IcosahedronGeometry. (* s (+ 0.6 (* 0.25 (hash2 seed i)))) 0)
+                                     (lambert (nth greens i))))
+            a (+ (* i 2.1) seed)]
+        (.set (.-position c) (* 0.35 s (js/Math.cos a)) (* s (+ 1.7 (* 0.3 i))) (* 0.35 s (js/Math.sin a)))
+        (.set (.-rotation c) a (* 2 a) 0)
+        (.add g c)))
+    (.set (.-position g) x (height-at x z) z)
+    g))
+
+(defn- make-palm
+  "A leaning palm with drooping leaves."
+  [x z s seed]
+  (let [g (THREE/Group.)
+        lean (THREE/Group.)
+        trunk (shadowed (THREE/Mesh. (THREE/CylinderGeometry. (* 0.1 s) (* 0.16 s) (* 2.2 s) 6)
+                                     (lambert 0x8a6a42)))
+        leaf-mat (lambert 0x3fa34d)]
+    (.set (.-position trunk) 0 (* 1.1 s) 0)
+    (.add lean trunk)
+    (dotimes [i 6]
+      (let [pivot (THREE/Group.)
+            leaf (shadowed (THREE/Mesh. (THREE/BoxGeometry. (* 0.32 s) (* 0.05 s) (* 1.3 s)) leaf-mat))]
+        (.set (.-position leaf) 0 0 (* 0.6 s))
+        (.add pivot leaf)
+        (.set (.-position pivot) 0 (* 2.2 s) 0)
+        (set! (.. pivot -rotation -order) "YXZ")
+        (.set (.-rotation pivot) 0.45 (* i 1.047) 0)
+        (.add lean pivot)))
+    (set! (.. lean -rotation -x) (+ 0.1 (* 0.15 (hash2 seed 3))))
+    (.add g lean)
+    (set! (.. g -rotation -y) (* 6.28 (hash2 seed 8)))
     (.set (.-position g) x (height-at x z) z)
     g))
 
@@ -154,10 +381,11 @@
       (set! (.-y p) (ground-rock-y (.-x p) (.-z p) (.. r -userData -size))))))
 
 (defn- scatter
-  "Adds trees and rocks to the scene. Returns [obstacles rocks]."
+  "Adds trees and rocks to the scene. Returns [obstacles rocks trees]."
   [scene]
   (let [obstacles (array)
-        rocks (array)]
+        rocks (array)
+        trees (array)]
     (dotimes [i 900]
       (let [x (* world-size (- (hash2 i 1.3) 0.5) 0.9)
             z (* world-size (- (hash2 i 2.7) 0.5) 0.9)
@@ -165,8 +393,10 @@
             roll (hash2 i 5.1)]
         (cond
           (and (< 0.4 h 4.0) (< roll 0.16))
-          (let [s (+ 0.7 (* 0.6 (hash2 i 9.9)))]
-            (.add scene (make-tree x z s))
+          (let [s (+ 0.7 (* 0.6 (hash2 i 9.9)))
+                tree (make-tree x z s)]
+            (.add scene tree)
+            (.push trees tree)
             (.push obstacles #js [x z (* 0.45 s)]))
 
           (and (> h 0.2) (< roll 0.21))
@@ -180,7 +410,49 @@
       (let [o (rock-obstacle rock)]
         (set! (.. rock -userData -obstacle) o)
         (.push obstacles o)))
-    [obstacles rocks]))
+    [obstacles rocks trees]))
+
+(defn- decorate-land!
+  "Scatters the trees and rocks of the k-th land, which is just starting to rise, onto the
+  part of it that was sea. Adds them to `obstacles`, `rocks` and `trees`."
+  [scene ^js l k obstacles rocks trees]
+  (let [new-rocks (array)
+        jungle? (= "jungle" (.-biome l))
+        r (.-r l)]
+    (dotimes [i 420]
+      (let [seed (+ 5000 (* 1000 k) i)
+            x (+ (.-cx l) (* 2 r (- (hash2 seed 1.3) 0.5)))
+            z (+ (.-cz l) (* 2 r (- (hash2 seed 2.7) 0.5)))
+            roll (hash2 seed 5.1)]
+        (when (and (> (land-weight l x z) 0.5)
+                   (< (height-with x z k) 0.2)
+                   (< (js/Math.max (js/Math.abs x) (js/Math.abs z)) (- (.-half extent) 2)))
+          (let [h (height-with x z (inc k))]
+            (cond
+              (and jungle? (< 0.4 h 4.5) (< roll 0.42))
+              (let [s (+ 0.8 (* 0.6 (hash2 seed 9.9)))
+                    tree (if (< h 1.2) (make-palm x z s seed) (make-jungle-tree x z s seed))]
+                (.add scene tree) (.push trees tree)
+                (.push obstacles #js [x z (* 0.4 s)]))
+
+              (and (not jungle?) (< 0.4 h 4.5) (< roll 0.14))
+              (let [s (+ 0.7 (* 0.7 (hash2 seed 9.9)))
+                    tree (make-tree x z s)]
+                (.add scene tree) (.push trees tree)
+                (.push obstacles #js [x z (* 0.45 s)]))
+
+              (and (> h 0.3) (< roll (if jungle? 0.5 0.34)))
+              (let [s (+ 0.5 (* (if jungle? 0.9 1.3) (hash2 seed 4.4)))
+                    rock (make-rock x z s)]
+                (set! (.. rock -userData -size) s)
+                (.add scene rock)
+                (.push rocks rock)
+                (.push new-rocks rock)))))))
+    (separate-rocks! new-rocks)
+    (doseq [^js rock new-rocks]
+      (let [o (rock-obstacle rock)]
+        (set! (.. rock -userData -obstacle) o)
+        (.push obstacles o)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Robot
@@ -251,8 +523,8 @@
   (max 0 (- water-level (height-at x z))))
 
 (defn- out-of-bounds? [x z]
-  (or (> (js/Math.abs x) (- (/ world-size 2) 1))
-      (> (js/Math.abs z) (- (/ world-size 2) 1))))
+  (or (> (js/Math.abs x) (- (.-half extent) 1))
+      (> (js/Math.abs z) (- (.-half extent) 1))))
 
 (defn- blocked?
   "True when something of `radius` (default the player robot's) at x, z would hit an
@@ -311,12 +583,15 @@
 (defn start!
   "Starts the game in the container element. Returns a function that stops it."
   [^js container]
+  (set! (.-length lands) 0)
+  (set! (.-half extent) (/ world-size 2))
   (let [renderer (THREE/WebGLRenderer. #js {:antialias true})
         scene (THREE/Scene.)
         camera (THREE/OrthographicCamera. -1 1 1 -1 0.1 500)
         sun (THREE/DirectionalLight. 0xffffff 2.2)
         terrain (make-terrain)
-        [obstacles rocks] (scatter scene)
+        [obstacles rocks trees] (scatter scene)
+        houses (array)
         start (start-position obstacles)
         ;; the player robot is an obstacle for the roaming robots too
         player-obstacle (let [o #js [(first start) (second start) 0.35]] (.push obstacles o) o)
@@ -328,11 +603,11 @@
         roamers (spawn-bots scene obstacles bot-free? start)
         rovers (.filter roamers #(= "rover" (.-kind ^js %)))
         rover-groups (.map rovers #(.-group ^js %))
-        planner (path/make-planner height-at world-size)
+        planner (volatile! (path/make-planner height-at world-size))
         ;; routes keep a margin to obstacles that covers the grid's coarseness
         bot-plan (fn [^js bot]
                    (let [p (.. bot -group -position)]
-                     (path/wander-route planner obstacles (.-obstacle bot)
+                     (path/wander-route @planner obstacles (.-obstacle bot)
                                         (+ 0.5 (* 0.6 (.-radius bot)))
                                         (.-x p) (.-z p))))
         {:keys [group head bulb legs arms ^js metal]} (make-robot)
@@ -346,7 +621,84 @@
                    :goal nil :carrying nil :down-at 0 :down-x 0 :down-y 0 :side 1
                    ;; camera direction around the robot, turned with the right mouse button
                    :yaw start-yaw :pitch start-pitch :rotating false :rot-button 2 :rot-x 0 :rot-y 0
-                   :focus (THREE/Vector3.)}
+                   :focus (THREE/Vector3.)
+                   ;; houses built, expansions waiting for the current one to finish rising
+                   :houses 0 :pending 0 :rising nil}
+        counter (let [el (js/document.createElement "div")]
+                  (set! (.-className el) "pointer-events-none absolute right-4 top-16 rounded-lg bg-slate-900/60 px-3 py-1.5 text-sm font-bold text-slate-100")
+                  el)
+        biome-name (fn [b] (if (= b "mountains") "vuoristo" "viidakko"))
+        update-counter! (fn []
+                          (set! (.-textContent counter)
+                                (if-let [^js l (.-rising state)]
+                                  (str "Uusi " (biome-name (.-biome l)) " nousee merestä!")
+                                  (str "Talot " (mod (.-houses state) 3) "/3 – sitten saari laajenee"))))
+        effects (array)
+        ;; raises the next land from the sea over a few seconds
+        expand!
+        (fn expand! []
+          (let [k (.-length lands)
+                a (+ (- (/ js/Math.PI 4)) (* k 2.4))
+                dist (+ 40 (* 14 (js/Math.floor (/ k 5))))
+                ^js l #js {:cx (* dist (js/Math.cos a)) :cz (* dist (js/Math.sin a)) :r land-radius
+                           :biome (if (even? k) "jungle" "mountains") :rise 0}
+                reach (+ land-radius 1)
+                old-geom (.-geometry terrain)]
+            (.push lands l)
+            (set! (.-half extent)
+                  (max (.-half extent)
+                       (* cell-step (js/Math.ceil (/ (+ 2 reach (max (js/Math.abs (.-cx l)) (js/Math.abs (.-cz l))))
+                                                     cell-step)))))
+            (set! (.-geometry terrain) (make-terrain-geometry k))
+            (.dispose old-geom)
+            (decorate-land! scene l k obstacles rocks trees)
+            (set! (.-rising state) l)
+            (update-counter!)
+            (let [^js geom (.-geometry terrain)
+                  rise (prepare-rise geom l k)
+                  dur 5
+                  age (atom 0)
+                  spot (fn [^js o]
+                         (if-let [h (.. o -userData -house)]
+                           [(aget h 0) (aget h 1)]
+                           [(.. o -position -x) (.. o -position -z)]))
+                  ;; trees, rocks and houses on the changing ground move with it
+                  movers (into-array
+                          (for [^js o (concat trees rocks houses)
+                                :when (identical? (.-parent o) scene)
+                                :let [[x z] (spot o)]
+                                :when (and (< (js/Math.abs (- x (.-cx l))) reach)
+                                           (< (js/Math.abs (- z (.-cz l))) reach))]
+                            (do (set! (.. o -userData -ground) (height-at x z)) o)))]
+              (.push effects
+                     (fn [dt]
+                       (let [f (clamp01 (/ (swap! age + dt) dur))
+                             e (smooth f)]
+                         (set! (.-rise l) e)
+                         (apply-rise! geom rise e)
+                         (doseq [^js o movers :when (identical? (.-parent o) scene)]
+                           (let [[x z] (spot o)
+                                 g (height-at x z)]
+                             (set! (.. o -position -y) (+ (.. o -position -y) (- g (.. o -userData -ground))))
+                             (set! (.. o -userData -ground) g)))
+                         (if (< f 1)
+                           true
+                           (do (set! (.-rise l) 1)
+                               (.computeBoundingSphere geom)
+                               (vreset! planner (path/make-planner height-at (* 2 (.-half extent))))
+                               (set! (.-rising state) nil)
+                               (if (pos? (.-pending state))
+                                 (do (set! (.-pending state) (dec (.-pending state)))
+                                     (expand!))
+                                 (update-counter!))
+                               false))))))))
+        house-built! (fn []
+                       (set! (.-houses state) (inc (.-houses state)))
+                       (when (zero? (mod (.-houses state) 3))
+                         (if (.-rising state)
+                           (set! (.-pending state) (inc (.-pending state)))
+                           (expand!)))
+                       (update-counter!))
         ;; Rocks can be piled up: each rock knows the rock under it (`below`) and on top of
         ;; it (`above`). Only the bottom rock of a pile is an obstacle, as wide as the pile's
         ;; widest rock.
@@ -400,7 +752,6 @@
                                       [(+ (aget o 0) (* touch (/ dx d))) (+ (aget o 1) (* touch (/ dz d)))]
                                       [x z])))]
                       (free-spot x z r true)))
-        effects (array)
         pile-of (fn [^js base]
                   (loop [^js r base acc (array)]
                     (if r (recur (.. r -userData -above) (doto acc (.push r))) acc)))
@@ -464,13 +815,16 @@
                       cx (/ (reduce + (map #(aget % 0) cells)) n)
                       cz (/ (reduce + (map #(aget % 1) cells)) n)
                       age (atom 0)]
+                  (set! (.. hg -userData -house) #js [cx cz])
+                  (.push houses hg)
                   (.push effects (house/make-dust scene cx (height-at cx cz) cz))
                   (set! (.. hg -scale -y) 0.01)
                   (.push effects (fn [dt]
                                    (let [t (swap! age + dt)
                                          f (min 1 (/ t 0.9))]
                                      (set! (.. hg -scale -y) (max 0.01 (- 1 (js/Math.pow (- 1 f) 3))))
-                                     (< t 0.9)))))))))
+                                     ;; once the house stands, it counts towards new land
+                                     (or (< t 0.9) (do (house-built!) false))))))))))
         pick-up! (fn [^js rock]
                    (let [s (.. rock -userData -size)]
                      (if-let [^js below (.. rock -userData -below)]
@@ -737,9 +1091,9 @@
                   (aset player-obstacle 0 (if (.-ride state) 1e5 (.-x pos)))
                   (aset player-obstacle 1 (if (.-ride state) 1e5 (.-z pos)))
                   (doseq [bot roamers] (bots/update-bot! bot dt t bot-free? bot-plan height-at))
-                  (let [live (.filter effects (fn [f] (f dt)))]
-                    (set! (.-length effects) 0)
-                    (.apply (.-push effects) effects live))
+                  ;; an effect may start new ones while it runs
+                  (doseq [f (.splice effects 0)]
+                    (when (f dt) (.push effects f)))
                   (set! (.-walk state) walk)
                   (if-let [^js ride (.-ride state)]
                     (let [^js bot (.-bot ride)
@@ -859,6 +1213,7 @@
       (set! (.. el -style -touchAction) "none")
       (.appendChild container el)
       (.appendChild container root)
+      (.appendChild container counter)      (update-counter!)
       (.addEventListener el "pointerdown" on-down)
       (.addEventListener el "pointermove" on-move)
       (.addEventListener el "pointerup" on-up)
@@ -873,4 +1228,5 @@
       (.removeEventListener js/window "resize" resize)
       (.dispose renderer)
       (.remove root)
+      (.remove counter)
       (.remove (.-domElement renderer)))))
