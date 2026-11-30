@@ -13,5 +13,13 @@
       "mcp__polku",
       "mcp__chrome-devtools"
     ]
+  },
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "npx polku permission-hook", "timeout": 310 }]
+      }
+    ]
   }
 }
