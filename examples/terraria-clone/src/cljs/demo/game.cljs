@@ -26,6 +26,11 @@
 (def ore 12)
 (def hay 13)
 (def hull 14)
+;; Hotland: ash on the surface, dark basalt below, lava, and vents that spout fire
+(def ash 15)
+(def basalt 16)
+(def lava 17)
+(def vent 18)
 (def rope-len 10)
 
 (def blocks
@@ -77,7 +82,8 @@
     (>= y H) stone
     :else (aget tiles (idx x y))))
 
-(defn- solid? [t] (or (<= grass t stone) (= t slimestone) (= t asteroid) (= t snow) (= t ore) (= t hull)))
+(defn- solid? [t] (or (<= grass t stone) (= t slimestone) (= t asteroid) (= t snow) (= t ore) (= t hull)
+                            (= t ash) (= t basalt) (= t vent)))
 
 (defn- surface-height [x]
   (js/Math.floor (+ (* H 0.32)
@@ -296,13 +302,15 @@
 (defn- flood-pool!
   "Fills the basin under the cave floor tile above `x`, `y` with ooze up to two tiles
   above the floor. Leaves the tiles as they were when the ooze would cover more than
-  `pool-max` tiles or reach a tile for which `keep-dry?` is true."
-  [^js tiles x y keep-dry?]
+  `pool-max` tiles or reach a tile for which `keep-dry?` is true. `fill` is the liquid,
+  ooze unless given."
+  ([tiles x y keep-dry?] (flood-pool! tiles x y keep-dry? ooze))
+  ([^js tiles x y keep-dry? fill]
   (let [level (- y 2)]
     (loop [todo [[x y]] seen #{[x y]}]
       (cond
         (> (count seen) pool-max) nil
-        (empty? todo) (doseq [[tx ty] seen] (aset tiles (idx tx ty) ooze))
+        (empty? todo) (doseq [[tx ty] seen] (aset tiles (idx tx ty) fill))
         :else
         (let [[[tx ty] & more] todo]
           (if (keep-dry? tx ty)
@@ -312,7 +320,7 @@
                                         (not (seen [nx ny]))
                                         (= air (aget tiles (idx nx ny))))]
                          [nx ny])]
-              (recur (into (vec more) next) (into seen next)))))))))
+              (recur (into (vec more) next) (into seen next))))))))))
 
 (def gate-w 32)
 (def gate-h 48)
@@ -404,6 +412,97 @@
       (aset tiles (idx x y) hull))
     {:tiles tiles :surface surface :chests []}))
 
+;; Hotland, the world the mothership flies to once the Droid of Goo is beaten. Its
+;; bottom `lava-sea` rows are lava, and its vents spout fire for `vent-burn` ms out of
+;; every `vent-period`, after a `vent-warn` ms of smoke and sparks.
+(def lava-sea 9)
+(def vent-period 5200)
+(def vent-warn 1000)
+(def vent-burn 1600)
+(def vent-flame 4)
+
+(defn- hot-height [x]
+  (js/Math.floor (+ (* H 0.3)
+                    (* 11 (noise2 (/ x 36) 301.5))
+                    (* 4 (noise2 (/ x 10) 307.5))
+                    (* 1.5 (noise2 (/ x 4) 313.5)))))
+
+(defn- dig-lake!
+  "Hollows a bowl `hw` tiles to either side of column `cx` and fills it with lava up to
+  its lower rim."
+  [^js tiles ^js surface cx hw depth]
+  (let [level (max (aget surface (- cx hw)) (aget surface (+ cx hw)))]
+    (doseq [x (range (- cx hw -1) (+ cx hw))]
+      (let [k (- 1 (js/Math.pow (/ (- x cx) hw) 2))
+            bottom (+ level 1 (js/Math.round (* depth k)))]
+        (doseq [y (range (min level (aget surface x)) bottom)]
+          (aset tiles (idx x y) (if (>= y level) lava air)))
+        (aset tiles (idx x bottom) ash)
+        (aset surface x level)))))
+
+(defn generate-hotland
+  "Builds Hotland: hills of ash over dark basalt with caves and chests, lava lakes on
+  the surface and pools of lava in the caves, a sea of lava along the bottom of the
+  world, and fire vents on the ground. The arrival spot in the middle is flat, with a
+  portal back to outer space."
+  []
+  (let [tiles (js/Uint8Array. (* W H))
+        surface (js/Int32Array. W)
+        mid (quot W 2)
+        sea (- H lava-sea)
+        home (hot-height mid)
+        near-home? (fn [x] (< (js/Math.abs (- x mid)) 20))]
+    (doseq [x (range W)]
+      (let [s (if (< (js/Math.abs (- x mid)) 7) home (hot-height x))]
+        (aset surface x s)
+        (doseq [y (range s H)]
+          (aset tiles (idx x y)
+                (cond
+                  (= y (dec H)) basalt
+                  ;; a few basalt pillars rise out of the lava sea
+                  (>= y sea) (if (> (noise2 (/ x 5) 321.5) 0.8) basalt lava)
+                  (and (> y (+ s 6)) (cave? (+ x 2000) y)) air
+                  (< y (+ s 2)) ash
+                  :else basalt)))))
+    ;; lava lakes on the surface, away from the arrival spot
+    (doseq [i (range 7)
+            :let [cx (+ 30 (* i 64) (js/Math.floor (* 24 (hash2 i 331))))
+                  hw (+ 5 (js/Math.floor (* 5 (hash2 i 337))))]
+            :when (and (< (+ cx hw 2) W) (> (js/Math.abs (- cx mid)) (+ 22 hw)))]
+      (dig-lake! tiles surface cx hw (+ 2 (js/Math.floor (* 3 (hash2 i 347))))))
+    ;; pools of lava at the bottom of caves
+    (doseq [x (range 3 (- W 3) 2)
+            y (range 20 (- sea 1))
+            :when (and (> y (+ (aget surface x) 8))
+                       (= air (aget tiles (idx x y)))
+                       (solid? (aget tiles (idx x (inc y))))
+                       (< (hash2 (quot x 20) (+ 350 (quot y 12))) 0.35))]
+      (flood-pool! tiles x y (fn [_ ty] (<= ty (+ (aget surface x) 4))) lava))
+    (let [chests (place-chests tiles surface)
+          chest? (set (mapcat (fn [{:keys [tx ty]}] [[tx (inc ty)] [(inc tx) (inc ty)]]) chests))
+          ;; vents sit in the ground with open air above, at least four columns apart
+          vents (loop [x 4 last -10 acc []]
+                  (if (>= x (- W 4))
+                    acc
+                    (let [spot (when (and (> (- x last) 4) (not (near-home? x))
+                                          (< (hash2 x 359) 0.09))
+                                 ;; on the surface or on one of the cave floors below it
+                                 (let [spots (filterv (fn [y]
+                                                        (and (#{ash basalt} (aget tiles (idx x y)))
+                                                             (not (chest? [x y]))
+                                                             (every? #(= air (aget tiles (idx x (- y %)))) [1 2 3])
+                                                             (not= lava (aget tiles (idx (dec x) y)))
+                                                             (not= lava (aget tiles (idx (inc x) y)))))
+                                                      (range (aget surface x) (- sea 1)))]
+                                   (when (seq spots)
+                                     (nth spots (js/Math.floor (* (count spots) (hash2 x 367)))))))]
+                      (if spot
+                        (do (aset tiles (idx x spot) vent)
+                            (recur (inc x) x (conj acc [x spot])))
+                        (recur (inc x) last acc)))))]
+      {:tiles tiles :surface surface :chests chests :vents vents
+       :portal {:x (- (* T mid) 48) :y (- (* T home) portal-h) :back-x (* T mid)}})))
+
 ;; outer space is a block of tiles in the middle of the world array that wraps around
 ;; at its edges, with empty margins so nothing collides at the array's own edges
 (def space-x0 40)
@@ -473,8 +572,11 @@
       :else
       (assoc p :y (* T (inc (js/Math.floor (/ ny T)))) :vy 0))))
 
-(defn- ooze-at? [tiles wx wy]
-  (= ooze (tile-at tiles (js/Math.floor (/ wx T)) (js/Math.floor (/ wy T)))))
+(defn- ooze-at?
+  "Checks for a liquid the player swims in, green ooze or Hotland's lava."
+  [tiles wx wy]
+  (let [t (tile-at tiles (js/Math.floor (/ wx T)) (js/Math.floor (/ wy T)))]
+    (or (= t ooze) (= t lava))))
 
 ;; share of normal gravity, and the fastest fall, in outer space
 (def space-g 0.3)
@@ -578,7 +680,11 @@
    snow ["#eef3f8" "#e3eaf1"]
    ore ["#75706f" "#6b6665"]
    hay ["#e0c060" "#b89a40"]
-   hull ["#4f4a78" "#494471"]})
+   hull ["#4f4a78" "#494471"]
+   ash ["#4a3f3c" "#433936"]
+   basalt ["#45281f" "#3e231b"]
+   lava ["#f0641e" "#e85a18"]
+   vent ["#45281f" "#3e231b"]})
 
 (defn- hand [{:keys [x y]}]
   [(+ x (/ player-w 2)) (+ y 22)])
@@ -707,8 +813,8 @@
             torches (count (filter (fn [[tx ty]] (= torch (aget tiles (idx tx ty)))) hits))
             dug (into [] (keep (fn [[tx ty]]
                                  (let [t (aget tiles (idx tx ty))]
-                                   (cond (or (= t grass) (= t dirt) (= t snow)) :dirt
-                                         (or (= t stone) (= t slimestone) (= t asteroid)) :stone
+                                   (cond (or (= t grass) (= t dirt) (= t snow) (= t ash)) :dirt
+                                         (or (= t stone) (= t slimestone) (= t asteroid) (= t basalt) (= t vent)) :stone
                                          (= t ore) :ore
                                          (= t hay) :hay))))
                       hits)]
@@ -959,6 +1065,33 @@
                   (set! (.-fillStyle ctx) "#9ae6c8")
                   (.fillRect ctx (+ sx 3) (+ sy 3) 1 1)
                   (.fillRect ctx (+ sx 12) (+ sy 12) 1 1))
+              (= t ash)
+              (do (when (= air (tile-at tiles tx (dec ty)))
+                    (set! (.-fillStyle ctx) "#5c504c")
+                    (.fillRect ctx sx sy T 3))
+                  (when (< (hash2 tx (+ ty 500)) 0.35)
+                    (set! (.-fillStyle ctx) "#ff8a3a")
+                    (.fillRect ctx (+ sx 3 (* 8 (hash2 ty tx))) (+ sy 6) 2 2)))
+              (= t basalt)
+              (when (< (hash2 tx (+ ty 500)) 0.3)
+                (set! (.-fillStyle ctx) "#4e3632")
+                (.fillRect ctx (+ sx 3) (+ sy 4) 6 3)
+                (set! (.-fillStyle ctx) "#b8441c")
+                (.fillRect ctx (+ sx 10) (+ sy 10) 3 1))
+              (= t lava)
+              (do (set! (.-fillStyle ctx) "#ff9a2e")
+                  (.fillRect ctx (+ sx (* 10 (hash2 tx ty))) (+ sy 5 (* 6 (hash2 ty tx))) 4 2)
+                  (when (not= lava (tile-at tiles tx (dec ty)))
+                    (set! (.-fillStyle ctx) "#ffd24a")
+                    (.fillRect ctx sx sy T 3)))
+              (= t vent)
+              (do (set! (.-fillStyle ctx) "#5a3a30")
+                  (.fillRect ctx (+ sx 2) sy 12 4)
+                  (set! (.-fillStyle ctx) "#1a0a06")
+                  (.fillRect ctx (+ sx 5) sy 6 3)
+                  (set! (.-fillStyle ctx) "#ff6a1a")
+                  (.fillRect ctx (+ sx 6) (+ sy 3) 4 2)
+                  (.fillRect ctx (+ sx 7) (+ sy 5) 2 6))
               (= t asteroid)
               (when (< (hash2 tx (+ ty 500)) 0.4)
                 (set! (.-fillStyle ctx) "#4a4252")
@@ -1211,6 +1344,136 @@
     (.addColorStop g 1 "rgba(0,0,0,0.65)")
     (set! (.-fillStyle ctx) g)
     (.fillRect ctx 0 (max 0 top) vw vh)))
+
+(defn- vent-state
+  "Returns where vent (`tx`, `ty`) is in its cycle at `clock`: [:warn ms] while it
+  smokes before a burst, [:burn ms] while it spouts fire, or nil while it rests. Each
+  vent keeps its own beat."
+  [tx ty clock]
+  (let [p (mod (+ clock (* vent-period (hash2 tx (+ ty 371)))) vent-period)]
+    (cond (< p vent-warn) [:warn p]
+          (< p (+ vent-warn vent-burn)) [:burn (- p vent-warn)]
+          :else nil)))
+
+(defn- flame-box
+  "The fire of vent (`tx`, `ty`) as a box in world pixels."
+  [tx ty]
+  {:x (+ (* T tx) 2) :y (* T (- ty vent-flame)) :w (- T 4) :h (* T vent-flame)})
+
+(defn- draw-flame-tongue [^js ctx color cx base w h wob]
+  (set! (.-fillStyle ctx) color)
+  (.beginPath ctx)
+  (.moveTo ctx (- cx (/ w 2)) base)
+  (.quadraticCurveTo ctx (- cx (/ w 2) wob) (- base (* 0.55 h)) (+ cx (* 0.6 wob)) (- base h))
+  (.quadraticCurveTo ctx (+ cx (/ w 2) (- wob)) (- base (* 0.55 h)) (+ cx (/ w 2)) base)
+  (.closePath ctx)
+  (.fill ctx))
+
+(defn- draw-volcanoes
+  "Draws two ranges of dark volcanoes behind Hotland, moving slower than the ground so they look distant."
+  [^js ctx vw vh cam-x cam-y]
+  (doseq [[par color amp base k] [[0.12 "#6a2c22" 230 0.34 0] [0.3 "#4a201b" 160 0.4 1]]]
+    ;; the outline is sampled at fixed points of the range rather than of the screen,
+    ;; so a sharp summit keeps its height while the range slides past
+    (let [step 6
+          shift (* cam-x par)
+          wx0 (* step (js/Math.floor (/ shift step)))
+          wxs (range wx0 (+ shift vw step) step)]
+      (set! (.-fillStyle ctx) color)
+      (.beginPath ctx)
+      (.moveTo ctx (- wx0 shift) vh)
+      (doseq [wx wxs
+              :let [n (noise2 (/ wx 240) (+ 140 (* 10 k)))
+                    cone (- 1 (js/Math.abs (- (* 2 n) 1)))]]
+        (.lineTo ctx (- wx shift) (- (* H T base) (* amp cone cone cone) cam-y)))
+      (.lineTo ctx vw vh)
+      (.closePath ctx)
+      (.fill ctx))))
+
+(defn- draw-hot-sky
+  "Draws Hotland's sky behind everything already on the canvas: embers drifting up
+  through a smoky red sky that glows orange toward the horizon."
+  [^js ctx vw vh cam-x t]
+  (set! (.-globalCompositeOperation ctx) "destination-over")
+  (doseq [i (range 70)]
+    (let [sx (mod (- (* (hash2 i 81) vw 1.3) (* cam-x 0.05) (* 8 (js/Math.sin (+ (/ t 900) i)))) vw)
+          sy (- vh (mod (+ (* (hash2 i 83) vh) (* t (+ 0.01 (* 0.02 (hash2 i 87))))) vh))
+          a (+ 0.35 (* 0.5 (hash2 i 89)))]
+      (set! (.-fillStyle ctx) (str "rgba(255," (js/Math.round (+ 120 (* 100 (hash2 i 91)))) ",60," a ")"))
+      (.fillRect ctx (js/Math.round sx) (js/Math.round sy) 2 2)))
+  (let [g (.createLinearGradient ctx 0 0 0 vh)]
+    (.addColorStop g 0 "#2a0d0d")
+    (.addColorStop g 0.55 "#7a2416")
+    (.addColorStop g 1 "#d8642a")
+    (set! (.-fillStyle ctx) g)
+    (.fillRect ctx 0 0 vw vh))
+  (set! (.-globalCompositeOperation ctx) "source-over"))
+
+(defn- draw-hotland
+  "Draws what moves in Hotland: waves and bubbles along the top of the lava, the
+  smoke and sparks of a vent about to burst and the fire it spouts, and a red glow
+  rising from the lava sea at the bottom of the world."
+  [^js ctx {:keys [tiles vents]} vw vh cam-x cam-y clock]
+  (let [x0 (max 0 (js/Math.floor (/ cam-x T)))
+        x1 (min (dec W) (js/Math.floor (/ (+ cam-x vw) T)))
+        y0 (max 1 (js/Math.floor (/ cam-y T)))
+        y1 (min (dec H) (js/Math.floor (/ (+ cam-y vh) T)))]
+    (loop [ty y0]
+      (when (<= ty y1)
+        (loop [tx x0]
+          (when (<= tx x1)
+            (when (and (= lava (aget tiles (idx tx ty)))
+                       (not= lava (aget tiles (idx tx (dec ty)))))
+              (let [sx (js/Math.round (- (* tx T) cam-x))
+                    sy (js/Math.round (- (* ty T) cam-y))
+                    w1 (js/Math.round (* 1.5 (js/Math.sin (+ (/ clock 300) (* 0.9 tx)))))
+                    b (mod (+ (/ clock 1400) (hash2 tx 401)) 1)]
+                (set! (.-fillStyle ctx) "#fff0a0")
+                (.fillRect ctx sx (+ sy 1 w1) 6 2)
+                (.fillRect ctx (+ sx 9) (+ sy 1 (- w1)) 5 2)
+                ;; a bubble swells and pops now and then
+                (when (and (< (hash2 tx 409) 0.3) (< b 0.4))
+                  (disc ctx "#ffb347" (+ sx 8) (+ sy 2) (* 5 b)))))
+            (recur (inc tx))))
+        (recur (inc ty)))))
+  (doseq [[tx ty] vents
+          :let [sx (- (* T tx) cam-x) sy (- (* T ty) cam-y) cx (+ sx 8)]
+          :when (and (< -40 sx (+ vw 40)) (< -100 sy (+ vh 40))
+                     (= vent (aget tiles (idx tx ty))))]
+    (when-let [[phase p] (vent-state tx ty clock)]
+      (if (= phase :warn)
+        (do (doseq [i (range 4)]
+              (let [k (mod (+ (/ p 500) (/ i 4)) 1)]
+                (disc ctx (str "rgba(70,60,60," (* 0.55 (- 1 k)) ")")
+                      (+ cx (* 4 (js/Math.sin (+ (* 6 k) i)))) (- sy (* 34 k)) (+ 2 (* 5 k)))))
+            (set! (.-fillStyle ctx) "#ffb347")
+            (doseq [i (range 3)]
+              (let [k (mod (+ (/ p 300) (/ i 3)) 1)]
+                (.fillRect ctx (+ cx -1 (* 7 (- (hash2 i (js/Math.floor (/ p 300))) 0.5)))
+                           (- sy (* 20 k)) 2 2))))
+        (let [grow (min 1 (/ p 160) (/ (- vent-burn p) 220))
+              h (* T vent-flame grow (+ 0.9 (* 0.1 (js/Math.sin (/ clock 40)))))
+              wob (* 3 (js/Math.sin (+ (/ clock 70) tx)))
+              base (+ sy 3)
+              scale (device-scale ctx)
+              r 40]
+          (set! (.-globalCompositeOperation ctx) "lighter")
+          (set! (.-globalAlpha ctx) (* 0.5 grow))
+          (.drawImage ctx (glow-sprite scale r "rgba(255,120,40,1)" "rgba(255,120,40,0)")
+                      (- cx r) (- base (* 0.5 h) r) (* 2 r) (* 2 r))
+          (set! (.-globalAlpha ctx) 1)
+          (set! (.-globalCompositeOperation ctx) "source-over")
+          (draw-flame-tongue ctx "#e8401a" cx base 16 h wob)
+          (draw-flame-tongue ctx "#ff9a2e" cx base 10 (* 0.75 h) (* -0.7 wob))
+          (draw-flame-tongue ctx "#ffe680" cx base 5 (* 0.45 h) (* 0.5 wob))))))
+  (let [top (- (* T (- H lava-sea 16)) cam-y)
+        bot (- (* T H) cam-y)]
+    (when (< top vh)
+      (let [g (.createLinearGradient ctx 0 top 0 bot)]
+        (.addColorStop g 0 "rgba(255,80,20,0)")
+        (.addColorStop g 1 "rgba(255,80,20,0.3)")
+        (set! (.-fillStyle ctx) g)
+        (.fillRect ctx 0 (max 0 top) vw (- (min vh bot) (max 0 top)))))))
 
 (defn- draw-spacesuit
   "Draws the player in a white spacesuit with an oxygen tank on the back and a round
@@ -1530,10 +1793,11 @@
 (def slime-color "#4cc94c")
 
 (defn- cave-spot?
-  "Checks that a slime fits on a cave floor at tile `tx`, `ty`, well below the surface."
-  [tiles ^js surface tx ty]
+  "Checks that a slime fits on a cave floor at tile `tx`, `ty`, well below the surface,
+  or anywhere on the ground when `anywhere?` is true."
+  [tiles ^js surface tx ty anywhere?]
   (and (< 1 tx (- W 2))
-       (> ty (+ (aget surface tx) 6))
+       (or anywhere? (> ty (+ (aget surface tx) 6)))
        (every? #(= air (tile-at tiles % ty)) [tx (inc tx)])
        (every? #(= air (tile-at tiles % (dec ty))) [tx (inc tx)])
        (every? #(solid? (tile-at tiles % (inc ty))) [tx (inc tx)])))
@@ -1543,21 +1807,38 @@
   twice the damage."
   {:hp 6 :dmg 2 :color "#2a8a35"})
 
+(def magma-slime
+  "Overrides for the magma slimes of Hotland: lumps of rock with glowing magma inside
+  that take three hits and leave a burning trail where they jump and land."
+  {:hp 3 :magma? true})
+
+;; a magma trail patch burns for `trail-life` frames and costs `trail-dmg` hit points
+(def trail-life 240)
+;; Hotland has at most `max-magma-slimes` at a time, a new one every `magma-spawn-every` frames
+(def max-magma-slimes 4)
+(def magma-spawn-every 480)
+(def trail-dmg 2)
+(def trail-max 40)
+
 (defn- spawn-slime
-  "Returns a slime on a random cave floor 15 to 45 tiles to the side of the player, or nil."
-  [tiles surface {:keys [x y]}]
+  "Returns a slime on a random cave floor 15 to 45 tiles to the side of the player, or
+  nil. With `anywhere?` the slime may also come on the surface."
+  ([tiles surface player] (spawn-slime tiles surface player false))
+  ([tiles surface {:keys [x y]} anywhere?]
   (let [ptx (js/Math.floor (/ x T))
         pty (js/Math.floor (/ y T))]
     (some (fn [_]
             (let [side (if (< (js/Math.random) 0.5) -1 1)
-                  tx (+ ptx (* side (+ 15 (js/Math.floor (* 30 (js/Math.random))))))
-                  spots (filterv #(cave-spot? tiles surface tx %) (range (- pty 20) (+ pty 35)))
+                  ;; magma slimes also come on the surface, so they start further off
+                  near (if anywhere? 28 15)
+                  tx (+ ptx (* side (+ near (js/Math.floor (* (- 45 near) (js/Math.random))))))
+                  spots (filterv #(cave-spot? tiles surface tx % anywhere?) (range (- pty 20) (+ pty 35)))
                   ty (when (seq spots) (rand-nth spots))]
               (when ty
                 {:x (+ (* tx T) 4) :y (- (* (inc ty) T) slime-h 0.01)
                  :w slime-w :h slime-h :vx 0 :vy 0 :ground? true
                  :hp 3 :flash 0 :hop (* 60 (js/Math.random))})))
-          (range 20))))
+          (range 20)))))
 
 (defn- step-slime [tiles {:keys [x hop ground?] :as s} player dt]
   (let [dx (- (:x player) x)
@@ -1575,10 +1856,13 @@
             (and jump? (:droid? s)) (update :hop + 90)
             (and ground? (not jump?) (not (:droid? s))) (update :vx * 0.7))
         vy (min max-fall (+ (:vy s) (* gravity dt)))
-        s (assoc s :vy vy)]
-    (as-> s s
-      (move-x tiles s (* (:vx s) dt))
-      (move-y tiles s (* vy dt)))))
+        s (assoc s :vy vy)
+        s (as-> s s
+            (move-x tiles s (* (:vx s) dt))
+            (move-y tiles s (* vy dt)))]
+    ;; a magma slime leaves magma where it takes off and where it lands
+    (cond-> s
+      (and (:magma? s) (or jump? (and (not ground?) (:ground? s)))) (assoc :drip true))))
 
 (defn- overlaps? [{:keys [x y]} s]
   (and (< (:x s) (+ x player-w)) (< x (+ (:x s) slime-w))
@@ -1590,25 +1874,43 @@
      :vx (- (* 4 (js/Math.random)) 2) :vy (- (* -3 (js/Math.random)) 1)
      :life (+ 25 (* 20 (js/Math.random))) :color color :i i}))
 
+(declare touching?)
+
 (defn- step-enemies!
   "Spawns slimes in caves at night, moves them, knocks the player back on contact and
-  removes them in daylight."
+  removes them in daylight. In Hotland magma slimes come at any time, in caves and on
+  the surface, and their magma trail burns the player who steps in it."
   [state tiles surface light dt]
   (swap! state
          (fn [{:keys [player enemies spawn-in] :as st}]
-           (let [night? (< light 0.3)
+           (let [hot? (= :hotland (:realm st))
+                 night? (or hot? (< light 0.3))
                  spawn-in (- (or spawn-in 0) dt)
-                 new (when (and night? (<= spawn-in 0) (< (count enemies) max-slimes))
-                       (cond-> (spawn-slime tiles surface player)
-                         (= :slime (:realm st)) (some-> (merge tough-slime))))
-                 enemies (cond-> (mapv #(step-slime tiles % player dt) (or enemies []))
+                 new (when (and night? (<= spawn-in 0) (< (count enemies) (if hot? max-magma-slimes max-slimes)))
+                       (cond-> (spawn-slime tiles surface player hot?)
+                         (= :slime (:realm st)) (some-> (merge tough-slime))
+                         hot? (some-> (merge magma-slime))))
+                 ;; slimes beyond the cap, from before it was lowered, go away
+                 moved (mapv #(step-slime tiles % player dt)
+                             (cond->> (or enemies []) hot? (take max-magma-slimes)))
+                 trail (into (filterv #(pos? (:life %))
+                                      (map #(update % :life - dt) (:magma-trail st)))
+                             (for [{:keys [x y drip]} moved :when drip]
+                               ;; on the floor tile under the slime, which has just left it or landed on it
+                               {:x (- x 3) :y (- (* T (js/Math.floor (/ (+ y slime-h 8) T))) 3)
+                                :w (+ slime-w 6) :h 4 :life trail-life}))
+                 trail (vec (take-last trail-max trail))
+                 enemies (cond-> (mapv #(dissoc % :drip) moved)
                            new (conj new))
-                 vanish (if (> light 0.6) enemies [])
-                 enemies (if (> light 0.6) [] enemies)
-                 touching (when (<= (:hurt player 0) 0) (first (filter #(overlaps? player %) enemies)))]
+                 vanish (if (and (> light 0.6) (not hot?)) enemies [])
+                 enemies (if (and (> light 0.6) (not hot?)) [] enemies)
+                 touching (when (<= (:hurt player 0) 0) (first (filter #(overlaps? player %) enemies)))
+                 burnt (when (and (<= (:hurt player 0) 0) (not touching))
+                         (some #(touching? player (update % :y - 2)) trail))]
              (cond-> (assoc st
+                            :magma-trail trail
                             :enemies enemies
-                            :spawn-in (if (<= spawn-in 0) 120 spawn-in)
+                            :spawn-in (if (<= spawn-in 0) (if hot? magma-spawn-every 120) spawn-in)
                             :particles (into (:particles st)
                                              (mapcat #(puff % "rgba(200,255,200,0.8)" 8) vanish)))
                true (update-in [:player :hurt] #(max 0 (- (or % 0) dt)))
@@ -1616,7 +1918,11 @@
                                 :vx (if (< (+ (:x player) (/ player-w 2))
                                            (+ (:x touching) (/ slime-w 2))) -7 7)
                                 :vy -5 :hurt 50 :climbing? false
-                                :hp (max 0 (- (:hp player max-hp) (:dmg touching 1)))))))))
+                                :hp (max 0 (- (:hp player max-hp) (:dmg touching 1))))
+               burnt (-> (update :player assoc :vy -5 :hurt 50 :climbing? false
+                                 :hp (max 0 (- (:hp player max-hp) trail-dmg)))
+                         (update :popups conj {:text "Hot!" :x (+ (:x player) (/ player-w 2))
+                                               :y (- (:y player) 10) :life 50})))))))
 
 (defn- strike-enemies
   "Damages the slimes in front of the pickaxe. Returns nil when it reaches none,
@@ -1655,7 +1961,7 @@
                              (tally :keys (count arena-keys))
                              (assoc :enemies (filterv #(pos? (:hp %)) hit))
                              (update :particles into
-                                     (mapcat #(puff % (if (:droid? %) "#c9ced6" slime-color) (if (pos? (:hp %)) 4 14)) hit)))
+                                     (mapcat #(puff % (cond (:droid? %) "#c9ced6" (:magma? %) "#ff8a3a" :else slime-color) (if (pos? (:hp %)) 4 14)) hit)))
                    (pos? coins)
                    (-> (add-coins coins)
                        (update :popups conj
@@ -1700,7 +2006,7 @@
         (merge there)
         (update-in [:today :visited] (fnil conj #{}) to)
         (assoc :realm to :particles [] :popups [] :rockets [] :spawn-in 0)
-        (dissoc :lasers :blast))))
+        (dissoc :lasers :blast :magma-trail))))
 
 (defn- ground-y
   "Returns the y at which a player standing over tile columns `x0` to `x1` lands on
@@ -1746,11 +2052,11 @@
 (defn- teleport
   "Moves the player through the portal of the current realm to the other realm, next
   to the portal there. The portal in the arena leads back to the arena gate, and the
-  door in the mothership back to outer space."
+  door in the mothership and the portal in Hotland back to outer space."
   [{:keys [realm] :as st}]
   (case realm
     :arena (leave-arena st)
-    :mothership (leave-mothership st)
+    (:mothership :hotland) (leave-mothership st)
     (let [to (if (= realm :slime) :overworld :slime)
           st (switch-realm st to)
           {:keys [x y back-x]} (:portal st)
@@ -1835,12 +2141,49 @@
     (disc ctx "#ffd54a" (+ sx 11) (- sy 3) 1.5)))
 
 (defn- draw-enemies [^js ctx enemies t vw vh cam-x cam-y]
-  (doseq [{:keys [x y vy flash ground? color droid?]} enemies
+  (doseq [{:keys [x y vy flash ground? color droid? magma?]} enemies
           :let [sx (js/Math.round (- x cam-x))
                 sy (js/Math.round (- y cam-y))]
           :when (and (< -40 sx (+ vw 40)) (< -40 sy (+ vh 40)))]
-    (if droid?
+    (cond
+      droid?
       (draw-mini-droid ctx sx sy x flash)
+
+      magma?
+      (let [squash (cond (not ground?) (max -2 (min 2 (* -0.4 vy)))
+                         :else (* 0.8 (js/Math.sin (/ t 160))))
+            h (+ slime-h squash)
+            w (- slime-w squash)
+            bx (+ sx (/ (- slime-w w) 2))
+            by (- (+ sy slime-h) h)
+            pulse (+ 0.6 (* 0.4 (js/Math.sin (+ (/ t 180) x))))]
+        (set! (.-fillStyle ctx) (str "rgba(255,110,30," (* 0.3 pulse) ")"))
+        (.beginPath ctx)
+        (.roundRect ctx (- bx 3) (- by 3) (+ w 6) (+ h 5) 10)
+        (.fill ctx)
+        (set! (.-fillStyle ctx) (if (pos? flash) "#ffffff" "#3b2b27"))
+        (.beginPath ctx)
+        (.roundRect ctx bx by w h #js [9 9 5 5])
+        (.fill ctx)
+        (set! (.-fillStyle ctx) "#57403a")
+        (.fillRect ctx (+ bx 3) (+ by 2) 5 2)
+        (.fillRect ctx (+ bx w -8) (+ by h -5) 4 2)
+        ;; glowing cracks
+        (set! (.-strokeStyle ctx) (str "rgba(255," (js/Math.round (+ 110 (* 80 pulse))) ",40,1)"))
+        (set! (.-lineWidth ctx) 1.5)
+        (.beginPath ctx)
+        (.moveTo ctx (+ bx 2) (+ by (* 0.6 h)))
+        (.lineTo ctx (+ bx 7) (+ by (* 0.75 h)))
+        (.lineTo ctx (+ bx 11) (+ by h -1))
+        (.moveTo ctx (+ bx w -2) (+ by (* 0.45 h)))
+        (.lineTo ctx (+ bx w -6) (+ by (* 0.7 h)))
+        (.lineTo ctx (+ bx 13) (+ by (* 0.65 h)))
+        (.stroke ctx)
+        (set! (.-fillStyle ctx) "#ffd24a")
+        (.fillRect ctx (+ bx 6) (+ by 5) 3 3)
+        (.fillRect ctx (+ bx w -9) (+ by 5) 3 3))
+
+      :else
       (let [squash (cond (not ground?) (max -3 (min 3 (* -0.5 vy)))
                          :else (* 1.5 (js/Math.sin (/ t 120))))
             h (+ slime-h squash)
@@ -1857,13 +2200,30 @@
         (.fillRect ctx (+ bx 6) (+ by 6) 3 4)
         (.fillRect ctx (+ bx w -9) (+ by 6) 3 4)))))
 
+(defn- draw-magma-trail
+  "Draws the magma left by magma slimes, glowing yellow when fresh and cooling to a
+  dark red before it disappears."
+  [^js ctx trail cam-x cam-y]
+  (doseq [{:keys [x y w h life]} trail
+          :let [k (/ life trail-life)
+                sx (js/Math.round (- x cam-x))
+                sy (js/Math.round (- y cam-y))]]
+    (set! (.-fillStyle ctx) (str "rgba(255,90,20," (* 0.35 k) ")"))
+    (.fillRect ctx (- sx 2) (- sy 3) (+ w 4) (+ h 3))
+    (set! (.-fillStyle ctx) (rgb (mix-rgb [110 30 20] [255 190 60] k)))
+    (.beginPath ctx)
+    (.roundRect ctx sx sy w h 2)
+    (.fill ctx)
+    (set! (.-fillStyle ctx) (str "rgba(255,240,160," k ")"))
+    (.fillRect ctx (+ sx 4) sy (- w 10) 1)))
+
 (defn- draw-eyes
   "Draws glowing eyes over the darkness so slimes outside the player's light are visible."
   [^js ctx enemies light cam-x cam-y]
   (when (< light 1)
     (set! (.-fillStyle ctx) (str "rgba(210,255,120," (* 0.9 (- 1 light)) ")"))
-    (doseq [{:keys [x y droid?]} enemies
-            :when (not droid?)
+    (doseq [{:keys [x y droid? magma?]} enemies
+            :when (not (or droid? magma?))
             :let [sx (js/Math.round (- x cam-x)) sy (js/Math.round (- y cam-y))]]
       (.fillRect ctx (+ sx 6) (+ sy 6) 3 3)
       (.fillRect ctx (+ sx slime-w -9) (+ sy 6) 3 3))))
@@ -2658,7 +3018,8 @@
                 :hp (max 0 (- (:hp player max-hp) 1)))))))
 
 ;; the alien mothership comes to outer space once the player has collected
-;; `mothership-stars` stars, and stays until the Droid of Goo inside it is beaten
+;; `mothership-stars` stars and stays; once the Droid of Goo inside it is beaten, it
+;; flies the player to Hotland instead
 (def mothership-stars 50)
 (def mothership-w 176)
 (def mothership-h 72)
@@ -2679,7 +3040,7 @@
   it to its spot beside the player, where it hovers."
   [{:keys [realm player mothership] :as st} dt]
   (cond
-    (or (not= realm :space) (:droid-beaten? st)) st
+    (not= realm :space) st
 
     (nil? mothership)
     (if (>= (stars-collected st) mothership-stars)
@@ -2692,7 +3053,9 @@
                                 :tx (in-space (+ x (* side 160) (- (/ mothership-w 2))) (* T space-x0) wpx)
                                 :ty (in-space (- y 150) (* T space-y0) hpx)
                                 :arriving? true})
-            (update :popups conj {:text "An alien mothership is coming!"
+            (update :popups conj {:text (if (:droid-beaten? st)
+                                          "The mothership is back! Hit it to fly to Hotland"
+                                          "An alien mothership is coming!")
                                   :x (+ x (/ player-w 2)) :y (- y 30) :life 240})))
       st)
 
@@ -2727,9 +3090,14 @@
   (and (= realm :space) mothership (not (:arriving? mothership))
        (box-aimed? player (near-mothership st) mothership-w mothership-h)))
 
+(declare enter-hotland)
+
 (defn enter-mothership
-  "Takes the player into the hall of the mothership and wakes the Droid of Goo."
+  "Takes the player into the hall of the mothership and wakes the Droid of Goo, or,
+  once the droid is beaten, to Hotland."
   [{:keys [player] :as st}]
+  (if (:droid-beaten? st)
+    (enter-hotland st)
   ;; the hall is built afresh on each visit, so it always has its latest look
   (let [st (assoc-in st [:worlds :mothership] (generate-mothership))
         st (switch-realm st :mothership)
@@ -2741,22 +3109,71 @@
         (update :player assoc :x px :y py :vx 0 :vy 0 :climbing? false :facing 1
                 :low-g? false :ship-g? true :swing swing-frames)
         (update :popups conj {:text "Inside the mothership… the Droid of Goo wakes up!"
-                              :x (+ px 120) :y (- py 30) :life 200}))))
+                              :x (+ px 120) :y (- py 30) :life 200})))))
 
 (defn leave-mothership
-  "Takes the player back to outer space where they boarded. A beaten mothership flies
-  away."
+  "Takes the player back to outer space where they boarded the mothership, from its
+  hall or from Hotland."
   [st]
   (let [{:keys [x y]} (or (:left-space-at st) (get-in st [:worlds :space :ship]))
-        beaten? (:droid-beaten? st)
+        won? (and (:droid-beaten? st) (= :mothership (:realm st)))
         st (switch-realm st :space)]
     (-> st
         (dissoc :boss :left-space-at)
-        (cond-> beaten? (dissoc :mothership))
         (update :player assoc :x x :y y :vx 0 :vy 0 :climbing? false
                 :low-g? true :ship-g? false :swing swing-frames)
-        (update :popups conj {:text (if beaten? "Back in space. The mothership flies away!" "Back in space")
+        (update :popups conj {:text (if won? "Back in space. Hit the mothership again to fly to Hotland!" "Back in space")
                               :x (+ x (/ player-w 2)) :y (- y 14) :life 180}))))
+
+(defn- enter-hotland
+  "Flies the player in the mothership to Hotland, next to the portal back to space."
+  [{:keys [player] :as st}]
+  (let [st (cond-> st
+             (not (get-in st [:worlds :hotland])) (assoc-in [:worlds :hotland] (generate-hotland)))
+        st (switch-realm st :hotland)
+        {:keys [y back-x]} (:portal st)
+        py (- (+ y portal-h) player-h 0.5)]
+    (-> st
+        (assoc :enemies [] :left-space-at (select-keys player [:x :y]))
+        (dissoc :boss)
+        (update :player assoc :x back-x :y py :vx 0 :vy 0 :climbing? false :facing 1
+                :low-g? false :ship-g? false :swing swing-frames)
+        (update :popups conj {:text "Welcome to Hotland! Mind the lava"
+                              :x (+ back-x (/ player-w 2)) :y (- py 30) :life 220}))))
+
+(defn- step-hotland
+  "Burns a player in Hotland who touches lava or the fire of a vent: one hit point and
+  a jump up out of the lava, or a throw away from the fire."
+  [{:keys [realm player clock] :as st}]
+  (if (or (not= realm :hotland) (pos? (:hurt player 0)))
+    st
+    (let [{:keys [tiles vents]} (get-in st [:worlds :hotland])
+          {:keys [x y]} player
+          lava-at? (fn [wx wy] (= lava (tile-at tiles (js/Math.floor (/ wx T)) (js/Math.floor (/ wy T)))))
+          in-lava? (or (lava-at? (+ x 3) (+ y player-h -2))
+                       (lava-at? (+ x player-w -3) (+ y player-h -2))
+                       (lava-at? (+ x (/ player-w 2)) (+ y (/ player-h 2))))
+          fire (when-not in-lava?
+                 (some (fn [[tx ty]]
+                         (when (and (= vent (tile-at tiles tx ty))
+                                    (= :burn (first (vent-state tx ty (or clock 0))))
+                                    (touching? player (flame-box tx ty)))
+                           tx))
+                       vents))]
+      (if (or in-lava? fire)
+        (-> st
+            (update :player assoc :hp (max 0 (- (:hp player max-hp) 1)) :hurt 45 :climbing? false
+                    :vy (if in-lava? -5 -7))
+            (cond-> fire
+              (update :player assoc :flung? true
+                      :vx (if (< (+ x (/ player-w 2)) (* T (+ fire 0.5))) -6 6)))
+            (update :particles into
+                    (for [i (range 12)]
+                      {:x (+ x (* player-w (js/Math.random))) :y (+ y (* player-h (js/Math.random)))
+                       :vx (- (* 3 (js/Math.random)) 1.5) :vy (- (* -3 (js/Math.random)) 1)
+                       :life (+ 20 (* 20 (js/Math.random))) :color (if (even? i) "#ff7a1a" "#ffd54a") :i i}))
+            (update :popups conj {:text "Hot!" :x (+ x (/ player-w 2)) :y (- y 10) :life 50}))
+        st))))
 
 (defn- draw-mothership
   "Draws the alien mothership as a wide silver saucer with a glowing green dome and
@@ -5043,6 +5460,7 @@
             ($ :li "Purple aliens float after you and hurt on touch; " alien-hp-min " to " alien-hp-max " pickaxe hits pop one for " alien-reward " coins")
             ($ :li "Touch the gold stars to collect them and sell them at the shop")
             ($ :li "Once you have collected " mothership-stars " stars, an alien mothership flies over to you; hit it with the pickaxe to go aboard and fight the Droid of Goo for " droid-reward " coins. Its energy shield takes " droid-shield-max " hits before the droid itself can be hurt. Gravity in the ship is a little lighter than at home")
+            ($ :li "Once the Droid of Goo is beaten, the mothership stays in space and flies you to Hotland: a hot world with lava lakes, a sea of lava at the bottom and vents that spout fire now and then. Lava and fire burn, and so does the trail of magma that magma slimes leave where they jump and land. The portal by the landing spot takes you back to space")
             ($ :li "Once you have a star, the shop also sells things for stars: a Magic Mirror to stand on the ground (hit it with the pickaxe to take it back), Firework Rockets, a Map of Space, and an Alien Tamer that turns the nearest alien into a tame friend who follows you like a Fluffy")))
        (when (pos? hidden)
          ($ :p {:class "mt-3 text-xs italic text-white/60"} "More tips appear here as you discover new things.")))))
@@ -6157,19 +6575,20 @@
                                                             nil :asteroid-drift
                                                             :deploy :droid-throw
                                                             :droid-ground)
+                                              :hotland :slime-hollow
                                               nil))
                              _ (swing! state (:tiles (here)) dt)
                              ;; the Slime Dimension stays as dark as night; the arena is dimly lit, and
                              ;; space is bright enough that no slimes come out; the mothership hall is
                              ;; lit between the two, so neither slimes come out nor do minions vanish
-                             light (case (:realm @state) (:overworld :mountains) (:light tod) :arena 0.45 :space 0.8 :mothership 0.55 0.15)
+                             light (case (:realm @state) (:overworld :mountains) (:light tod) :arena 0.45 :space 0.8 :mothership 0.55 :hotland 0.75 0.15)
                              world (here)
                              _ (when-let [levels (:levels world)]
                                  (swap! flips not)
                                  (flow-ooze! (:tiles world) levels @flips))
                              _ (step-enemies! state (:tiles world) (:surface world) light dt)
                              _ (step-boss! state (:tiles world) dt)
-                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
+                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
                              _ (set-quest! (:quest @state))
                              _ (when (and (= :slime (:realm @state)) (:gate-open? @state)
                                           (touching? player (assoc (:gate world) :w gate-w :h gate-h)))
@@ -6218,12 +6637,15 @@
                          (case (:realm @state)
                            :overworld (draw-hills ctx vw vh cam-x cam-y)
                            :mountains (draw-peaks ctx vw vh cam-x cam-y)
+                           :hotland (draw-volcanoes ctx vw vh cam-x cam-y)
                            nil)
                          (doseq [[ox oy] (if space? (space-offsets) [[0 0]])
                                  :let [cam-x (- cam-x ox) cam-y (- cam-y oy)]]
                            (draw-tiles ctx (:tiles world) (:surface world) vw vh cam-x cam-y)
                            (when (= :mothership (:realm @state))
                              (draw-hall ctx t vw cam-x cam-y))
+                           (when (= :hotland (:realm @state))
+                             (draw-hotland ctx world vw vh cam-x cam-y clock))
                            (when space?
                              (draw-stars ctx (:stars @state) t cam-x cam-y)
                              (draw-aliens ctx (:aliens @state) t cam-x cam-y)
@@ -6234,6 +6656,8 @@
                                       t cam-x cam-y)
                            (draw-portal ctx portal t cam-x cam-y)
                            (draw-target ctx (:tiles world) player cam-x cam-y)
+                           (when-let [trail (seq (:magma-trail @state))]
+                             (draw-magma-trail ctx trail cam-x cam-y))
                            (draw-enemies ctx enemies t vw vh cam-x cam-y)
                            (when-let [boss (:boss @state)] (draw-boss ctx boss t cam-x cam-y))
                            (when (= :mothership (:realm @state))
@@ -6269,12 +6693,13 @@
                                      (- (+ (:x player) (/ player-w 2)) cam-x)
                                      (- (+ (:y player) (/ player-h 2)) cam-y)
                                      ;; the mothership hall is lit by its own glowing lights
-                                     (if (= :mothership (:realm @state)) 0.85 light))
+                                     (case (:realm @state) :mothership 0.85 :hotland 0.9 light))
                          (doseq [[ox oy] (if space? (space-offsets) [[0 0]])]
                            (draw-flames ctx (:tiles world) vw vh (- cam-x ox) (- cam-y oy) t light))
                          (cond
                            (outdoors?) (draw-sky ctx vw vh cam-x t tod)
                            space? (draw-space-sky ctx vw vh cam-x cam-y)
+                           (= :hotland (:realm @state)) (draw-hot-sky ctx vw vh cam-x t)
                            :else
                            (do (set! (.-globalCompositeOperation ctx) "destination-over")
                                (set! (.-fillStyle ctx) (if (= :mothership (:realm @state)) "#2a2350" "#0b120e"))
