@@ -6575,7 +6575,7 @@
                                                             nil :asteroid-drift
                                                             :deploy :droid-throw
                                                             :droid-ground)
-                                              :hotland :slime-hollow
+                                              :hotland :hotland
                                               nil))
                              _ (swing! state (:tiles (here)) dt)
                              ;; the Slime Dimension stays as dark as night; the arena is dimly lit, and

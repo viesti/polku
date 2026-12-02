@@ -23,7 +23,9 @@
                   :fade 0.5 :beat-fade 0.3}
    :droid-throw {:file "droid-throw-loop" :loop-end (/ 719360 48000) :sync :droid
                  :fade 0.5 :beat-fade 0.3}
-   :asteroid-drift {:file "asteroid-drift-loop" :loop-end (/ 1917184 48000) :fade 3}})
+   :asteroid-drift {:file "asteroid-drift-loop" :loop-end (/ 1917184 48000) :fade 3}
+   ;; the Slime Dimension's track played lower and warmer over bubbling lava and eruptions
+   :hotland {:file "hotland-loop" :loop-end (/ 3197040 48000) :fade 3}})
 
 (def ^:private volume 0.6)
 (def ^:private stop-fade 2)
