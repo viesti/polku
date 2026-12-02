@@ -25,6 +25,7 @@
 (def snow 11)
 (def ore 12)
 (def hay 13)
+(def hull 14)
 (def rope-len 10)
 
 (def blocks
@@ -76,7 +77,7 @@
     (>= y H) stone
     :else (aget tiles (idx x y))))
 
-(defn- solid? [t] (or (<= grass t stone) (= t slimestone) (= t asteroid) (= t snow) (= t ore)))
+(defn- solid? [t] (or (<= grass t stone) (= t slimestone) (= t asteroid) (= t snow) (= t ore) (= t hull)))
 
 (defn- surface-height [x]
   (js/Math.floor (+ (* H 0.32)
@@ -382,6 +383,27 @@
     {:tiles tiles :surface surface :chests []
      :gate {:x (* T (inc arena-x0)) :y (* T (- arena-floor 3))}}))
 
+;; the hall inside the alien mothership, where the Droid of Goo waits
+(def hall-x0 200)
+(def hall-x1 280)
+(def hall-top 42)
+(def hall-floor 62)
+
+(defn generate-mothership
+  "Builds the hall inside the alien mothership: a wide room of metal hull with four
+  platforms to jump on. The surface lies below the world, so the open hall shows the
+  purple back wall rather than a cave."
+  []
+  (let [tiles (.fill (js/Uint8Array. (* W H)) hull)
+        surface (.fill (js/Int32Array. W) H)]
+    (doseq [x (range hall-x0 hall-x1) y (range hall-top hall-floor)]
+      (aset tiles (idx x y) air))
+    ;; the low platforms leave room for the Droid of Goo to walk under them
+    (doseq [[x0 x1 y] [[208 216 55] [264 272 55] [222 230 50] [250 258 50]]
+            x (range x0 x1)]
+      (aset tiles (idx x y) hull))
+    {:tiles tiles :surface surface :chests []}))
+
 ;; outer space is a block of tiles in the middle of the world array that wraps around
 ;; at its edges, with empty margins so nothing collides at the array's own edges
 (def space-x0 40)
@@ -457,11 +479,14 @@
 ;; share of normal gravity, and the fastest fall, in outer space
 (def space-g 0.3)
 (def space-fall 5)
+;; share of normal gravity inside the alien mothership
+(def ship-g 0.7)
 
 (defn- step-free
   "Moves a player who is not on a rope. In ooze the player moves slowly, sinks gently
   and swims up with Space, hopping out when the head is above the surface. A player
-  marked `:low-g?` falls under `space-g` of normal gravity. A player marked `:flung?`
+  marked `:low-g?` falls under `space-g` of normal gravity, and one marked `:ship-g?`
+  under `ship-g` of it. A player marked `:flung?`
   flies on without steering until landing."
   [tiles p keys dt]
   (let [flung? (:flung? p)
@@ -483,6 +508,7 @@
         vy (cond
              wet? (min 2 (+ vy (* 0.15 dt)))
              (:low-g? p) (min space-fall (+ vy (* gravity space-g dt)))
+             (:ship-g? p) (min max-fall (+ vy (* gravity ship-g dt)))
              :else (min max-fall (+ vy (* gravity dt))))
         dx (* vx dt) dy (* vy dt)
         n (js/Math.ceil (/ (max (js/Math.abs dx) (js/Math.abs dy) 1) 6))
@@ -551,7 +577,8 @@
    asteroid ["#6e6478" "#635a6c"]
    snow ["#eef3f8" "#e3eaf1"]
    ore ["#75706f" "#6b6665"]
-   hay ["#e0c060" "#b89a40"]})
+   hay ["#e0c060" "#b89a40"]
+   hull ["#4f4a78" "#494471"]})
 
 (defn- hand [{:keys [x y]}]
   [(+ x (/ player-w 2)) (+ y 22)])
@@ -623,7 +650,8 @@
         n))))
 
 (declare strike-enemies stash portal-aimed? teleport gate-aimed? knock-gate strike-boss
-         strike-drone strike-alien strike-robber strike-goat calm-goat here-ship tally box-aimed? fly-ship aimed-mirror take-mirror)
+         strike-drone strike-alien strike-robber strike-goat calm-goat here-ship tally box-aimed? fly-ship aimed-mirror take-mirror
+         mothership-aimed? enter-mothership)
 
 (defn- swing!
   "Advances the pickaxe swing. A new swing strikes the enemies in front of the pickaxe,
@@ -640,6 +668,10 @@
       (and (<= left 0) (or mouse-down? (keys "ShiftLeft") (keys "ShiftRight"))
            (when-let [ship (here-ship @state)] (box-aimed? player ship ship-w ship-h)))
       (do (swap! state fly-ship) true)
+
+      (and (<= left 0) (or mouse-down? (keys "ShiftLeft") (keys "ShiftRight"))
+           (mothership-aimed? @state))
+      (do (swap! state enter-mothership) true)
 
       (and (<= left 0) (or mouse-down? (keys "ShiftLeft") (keys "ShiftRight"))
            (aimed-mirror @state))
@@ -659,7 +691,8 @@
                    []
                    (filterv (fn [[tx ty]]
                               (and (in-world? tx ty)
-                                   (not (and arena? (= slimestone (aget tiles (idx tx ty)))))))
+                                   (not (and arena? (= slimestone (aget tiles (idx tx ty)))))
+                                   (not= hull (aget tiles (idx tx ty)))))
                             (dig-targets tiles player)))
             debris (vec (for [[tx ty] hits
                               :let [color (get-in palette [(aget tiles (idx tx ty)) 0])]
@@ -916,6 +949,16 @@
                   (.fillRect ctx (+ sx 9) (+ sy 8) 2 1)
                   (set! (.-fillStyle ctx) "#8a4520")
                   (.fillRect ctx (+ sx 4) (+ sy 12) 3 2))
+              (= t hull)
+              (do (set! (.-fillStyle ctx) "#6a649a")
+                  (.fillRect ctx sx sy T 1)
+                  (.fillRect ctx sx sy 1 T)
+                  (set! (.-fillStyle ctx) "#35304f")
+                  (.fillRect ctx sx (+ sy T -1) T 1)
+                  (.fillRect ctx (+ sx T -1) sy 1 T)
+                  (set! (.-fillStyle ctx) "#9ae6c8")
+                  (.fillRect ctx (+ sx 3) (+ sy 3) 1 1)
+                  (.fillRect ctx (+ sx 12) (+ sy 12) 1 1))
               (= t asteroid)
               (when (< (hash2 tx (+ ty 500)) 0.4)
                 (set! (.-fillStyle ctx) "#4a4252")
@@ -1527,7 +1570,10 @@
                       (update :flash #(max 0 (- % dt))))
             jump? (assoc :vy (- -5 (* 2.5 (js/Math.random))) :vx (* dir (if chase? 2.4 1.4))
                          :hop (+ 40 (* 50 (js/Math.random))))
-            (and ground? (not jump?)) (update :vx * 0.7))
+            ;; minion droids walk at the player and only jump now and then
+            (and ground? (not jump?) (:droid? s)) (assoc :vx (* dir 1.7))
+            (and jump? (:droid? s)) (update :hop + 90)
+            (and ground? (not jump?) (not (:droid? s))) (update :vx * 0.7))
         vy (min max-fall (+ (:vy s) (* gravity dt)))
         s (assoc s :vy vy)]
     (as-> s s
@@ -1609,7 +1655,7 @@
                              (tally :keys (count arena-keys))
                              (assoc :enemies (filterv #(pos? (:hp %)) hit))
                              (update :particles into
-                                     (mapcat #(puff % slime-color (if (pos? (:hp %)) 4 14)) hit)))
+                                     (mapcat #(puff % (if (:droid? %) "#c9ced6" slime-color) (if (pos? (:hp %)) 4 14)) hit)))
                    (pos? coins)
                    (-> (add-coins coins)
                        (update :popups conj
@@ -1653,7 +1699,8 @@
         (assoc-in [:away realm] here)
         (merge there)
         (update-in [:today :visited] (fnil conj #{}) to)
-        (assoc :realm to :particles [] :popups [] :rockets [] :spawn-in 0))))
+        (assoc :realm to :particles [] :popups [] :rockets [] :spawn-in 0)
+        (dissoc :lasers :blast))))
 
 (defn- ground-y
   "Returns the y at which a player standing over tile columns `x0` to `x1` lands on
@@ -1694,14 +1741,16 @@
         (some-> (get-in st [:worlds :mountains :tiles]) (sow-hay! true 5))
         (assoc st :hay-sown? true))))
 
-(declare leave-arena)
+(declare leave-arena leave-mothership)
 
 (defn- teleport
   "Moves the player through the portal of the current realm to the other realm, next
-  to the portal there. The portal in the arena leads back to the arena gate."
+  to the portal there. The portal in the arena leads back to the arena gate, and the
+  door in the mothership back to outer space."
   [{:keys [realm] :as st}]
-  (if (= realm :arena)
-    (leave-arena st)
+  (case realm
+    :arena (leave-arena st)
+    :mothership (leave-mothership st)
     (let [to (if (= realm :slime) :overworld :slime)
           st (switch-realm st to)
           {:keys [x y back-x]} (:portal st)
@@ -1762,33 +1811,59 @@
         (update :popups conj {:text "A portal opened! Hit it with the pickaxe"
                               :x cx :y (- py 12) :life 150}))))
 
+(defn- draw-mini-droid
+  "Draws a small minion droid: a silver box on legs with a red eye bar and a tiny
+  antenna, its legs stepping as it walks."
+  [^js ctx sx sy x flash]
+  (let [step (if (even? (js/Math.floor (/ x 6))) 1 0)]
+    (set! (.-fillStyle ctx) "#5d6578")
+    (.fillRect ctx (+ sx 4) (+ sy 12 step) 4 4)
+    (.fillRect ctx (+ sx 14) (+ sy 12 (- 1 step)) 4 4)
+    (set! (.-fillStyle ctx) (if (pos? flash) "#ffffff" "#c9ced6"))
+    (.beginPath ctx)
+    (.roundRect ctx (+ sx 1) (+ sy 1) 20 12 3)
+    (.fill ctx)
+    (set! (.-fillStyle ctx) "#2b303b")
+    (.fillRect ctx (+ sx 4) (+ sy 4) 14 4)
+    (set! (.-fillStyle ctx) "#ff3b3b")
+    (.fillRect ctx (+ sx 6) (+ sy 5) 3 2)
+    (.fillRect ctx (+ sx 13) (+ sy 5) 3 2)
+    (set! (.-fillStyle ctx) "#7cff9a")
+    (.fillRect ctx (+ sx 3) (+ sy 10) 16 1)
+    (set! (.-fillStyle ctx) "#8a93a6")
+    (.fillRect ctx (+ sx 10) (- sy 3) 2 4)
+    (disc ctx "#ffd54a" (+ sx 11) (- sy 3) 1.5)))
+
 (defn- draw-enemies [^js ctx enemies t vw vh cam-x cam-y]
-  (doseq [{:keys [x y vy flash ground? color]} enemies
+  (doseq [{:keys [x y vy flash ground? color droid?]} enemies
           :let [sx (js/Math.round (- x cam-x))
                 sy (js/Math.round (- y cam-y))]
           :when (and (< -40 sx (+ vw 40)) (< -40 sy (+ vh 40)))]
-    (let [squash (cond (not ground?) (max -3 (min 3 (* -0.5 vy)))
-                       :else (* 1.5 (js/Math.sin (/ t 120))))
-          h (+ slime-h squash)
-          w (- slime-w squash)
-          bx (+ sx (/ (- slime-w w) 2))
-          by (- (+ sy slime-h) h)]
-      (set! (.-fillStyle ctx) (if (pos? flash) "#ffffff" (or color slime-color)))
-      (.beginPath ctx)
-      (.roundRect ctx bx by w h #js [9 9 3 3])
-      (.fill ctx)
-      (set! (.-fillStyle ctx) "rgba(255,255,255,0.45)")
-      (.fillRect ctx (+ bx 4) (+ by 3) 4 3)
-      (set! (.-fillStyle ctx) "#14321a")
-      (.fillRect ctx (+ bx 6) (+ by 6) 3 4)
-      (.fillRect ctx (+ bx w -9) (+ by 6) 3 4))))
+    (if droid?
+      (draw-mini-droid ctx sx sy x flash)
+      (let [squash (cond (not ground?) (max -3 (min 3 (* -0.5 vy)))
+                         :else (* 1.5 (js/Math.sin (/ t 120))))
+            h (+ slime-h squash)
+            w (- slime-w squash)
+            bx (+ sx (/ (- slime-w w) 2))
+            by (- (+ sy slime-h) h)]
+        (set! (.-fillStyle ctx) (if (pos? flash) "#ffffff" (or color slime-color)))
+        (.beginPath ctx)
+        (.roundRect ctx bx by w h #js [9 9 3 3])
+        (.fill ctx)
+        (set! (.-fillStyle ctx) "rgba(255,255,255,0.45)")
+        (.fillRect ctx (+ bx 4) (+ by 3) 4 3)
+        (set! (.-fillStyle ctx) "#14321a")
+        (.fillRect ctx (+ bx 6) (+ by 6) 3 4)
+        (.fillRect ctx (+ bx w -9) (+ by 6) 3 4)))))
 
 (defn- draw-eyes
   "Draws glowing eyes over the darkness so slimes outside the player's light are visible."
   [^js ctx enemies light cam-x cam-y]
   (when (< light 1)
     (set! (.-fillStyle ctx) (str "rgba(210,255,120," (* 0.9 (- 1 light)) ")"))
-    (doseq [{:keys [x y]} enemies
+    (doseq [{:keys [x y droid?]} enemies
+            :when (not droid?)
             :let [sx (js/Math.round (- x cam-x)) sy (js/Math.round (- y cam-y))]]
       (.fillRect ctx (+ sx 6) (+ sy 6) 3 3)
       (.fillRect ctx (+ sx slime-w -9) (+ sy 6) 3 3))))
@@ -2023,74 +2098,267 @@
                     (move-y tiles b (* (:vy b) dt)))]
             [(assoc b :landed? (and was-up? (:ground? b))) []]))))))
 
+;; the Droid of Goo, the boss inside the alien mothership: a blob of goo with a robot
+;; visor that bounces about on metal springs
+(def droid-w 56)
+(def droid-h 76)
+;; how tall the springs under the blob are when not squashed
+(def droid-spring 16)
+(def droid-max-hp 60)
+;; the shield around the droid takes as many hits as the droid itself
+(def droid-shield-max droid-max-hp)
+(def droid-reward 150)
+(def droid-minions-max 4)
+
+(defn- new-droid []
+  {:kind :droid :x (* T 248) :y (- (* T hall-floor) droid-h 0.01) :w droid-w :h droid-h
+   :vx 0 :vy 0 :ground? true :hp droid-max-hp :flash 0 :dmg 2 :facing -1
+   :mode :bounce :hop 90 :deploy-in 300 :squash 0
+   :shield droid-shield-max :shield-flash 0})
+
+(defn- mini-droid
+  "Returns a small walking droid let out of the boss's goo toward side `dir`."
+  [{:keys [x y w]} dir]
+  {:x (+ x (/ w 2) -11) :y (+ y 24) :w slime-w :h slime-h
+   :vx (* dir (+ 2 (* 1.5 (js/Math.random)))) :vy (- -3 (* 2 (js/Math.random)))
+   :ground? false :hp 3 :flash 0 :hop 60 :minion? true :droid? true :dmg 1})
+
+(defn- move-droid
+  "Moves the Droid of Goo one frame and returns it with the minion droids it lets out.
+  It bounces at the player on its springs, which squash on each landing, and every few
+  seconds sits still to let out two minion droids, as long as fewer than
+  `droid-minions-max` are about. `:squash` runs from 1 for fully squashed springs
+  down to 0."
+  [tiles droid dir minions-alive dt]
+  (let [b (-> droid
+              (update :flash #(max 0 (- % dt)))
+              (update :shield-flash #(max 0 (- (or % 0) dt)))
+              (update :squash #(max 0 (- (or % 0) (* 0.05 dt)))))]
+    (if (= :deploy (:mode b))
+      (let [t (+ (:t b) dt)
+            out? (and (< (:t b) 30) (>= t 30))
+            b (assoc b :t t :vx 0 :squash (max (:squash b) (* 0.5 (js/Math.sin (* js/Math.PI (min 1 (/ t 70)))))))
+            b (if (>= t 70) (assoc b :mode :bounce :hop 20 :deploy-in (+ 360 (* 240 (js/Math.random)))) b)]
+        [b (if out? [(mini-droid b dir) (mini-droid b (- dir))] [])])
+      (let [deploy? (and (:ground? b) (<= (:deploy-in b) 0) (< minions-alive droid-minions-max))
+            jump? (and (:ground? b) (<= (:hop b) 0))
+            b (cond-> (-> b (update :hop - dt) (update :deploy-in - dt) (assoc :facing dir :mode :bounce))
+                jump? (assoc :vy (- -6.5 (* 3.5 (js/Math.random)))
+                             :vx (* dir (+ 2.2 (* 1.2 (js/Math.random))))
+                             :hop (+ 22 (* 30 (js/Math.random))))
+                (and (:ground? b) (not jump?)) (update :vx * 0.8))]
+        (if deploy?
+          [(assoc b :mode :deploy :t 0 :vx 0) []]
+          (let [was-up? (not (:ground? b))
+                b (assoc b :vy (min max-fall (+ (:vy b) (* gravity ship-g dt))))
+                b (as-> b b
+                    (move-x tiles b (* (:vx b) dt))
+                    (move-y tiles b (* (:vy b) dt)))
+                landed? (and was-up? (:ground? b))]
+            [(cond-> (assoc b :landed? landed?)
+               landed? (assoc :squash 1))
+             []]))))))
+
+;; once its shield is broken, the Droid of Goo charges its eyes for `laser-charge`
+;; frames every `laser-every` frames and then fires a laser bolt from each eye
+(def laser-every 130)
+(def laser-charge 50)
+(def laser-speed 7)
+(def laser-bounces 2)
+(def blast-frames 36)
+
+(defn- droid-eyes
+  "Returns where the Droid of Goo's two eyes are, as [x y] pairs."
+  [{:keys [x y facing]}]
+  (let [cx (+ x (/ droid-w 2))
+        ex (* 3 (or facing 1))
+        ey (+ y 21)]
+    [[(+ cx -9 ex) ey] [(+ cx 9 ex) ey]]))
+
+(defn- fire-lasers
+  "Counts down to the Droid of Goo's next laser shot once its shield is broken,
+  charges its eyes and then fires one bolt from each eye straight at the player."
+  [{:keys [boss player] :as st} dt]
+  (if-not (and (= :droid (:kind boss)) (zero? (:shield boss 0)))
+    st
+    (if (pos? (:charge boss 0))
+      (let [c (- (:charge boss) dt)]
+        (if (pos? c)
+          (assoc-in st [:boss :charge] c)
+          (let [px (+ (:x player) (/ player-w 2))
+                py (+ (:y player) (/ player-h 2))
+                bolts (for [[ex ey] (droid-eyes boss)
+                            :let [dx (- px ex) dy (- py ey)
+                                  d (max 1 (js/Math.hypot dx dy))]]
+                        {:x ex :y ey :vx (* laser-speed (/ dx d)) :vy (* laser-speed (/ dy d)) :life 420})]
+            (-> st
+                (update :boss assoc :charge 0 :laser-in laser-every)
+                (update :lasers (fnil into []) bolts)))))
+      (let [l (- (:laser-in boss laser-every) dt)]
+        (if (pos? l)
+          (assoc-in st [:boss :laser-in] l)
+          (update st :boss assoc :laser-in 0 :charge laser-charge))))))
+
+(defn- step-lasers
+  "Moves the laser bolts, bounces them off walls and platforms `laser-bounces` times
+  and stops them at the next one, and takes one health
+  point from the player a bolt hits. Also lets the shield blast spread and fade."
+  [{:keys [lasers blast] :as st} tiles dt]
+  (let [spark (fn [x y n]
+                (for [i (range n)]
+                  {:x x :y y :vx (- (* 4 (js/Math.random)) 2) :vy (- (* 4 (js/Math.random)) 2.5)
+                   :life (+ 10 (* 15 (js/Math.random))) :color (if (even? i) "#ff3b3b" "#ffd0d0") :i i}))
+        st (cond-> st
+             blast (update-in [:blast :t] + dt)
+             (and blast (> (+ (:t blast) dt) blast-frames)) (dissoc :blast))]
+    (if (empty? lasers)
+      st
+      (reduce (fn [st {:keys [x y vx vy life] :as l}]
+                (let [nx (+ x (* vx dt))
+                      ny (+ y (* vy dt))
+                      p (:player st)
+                      solid-at? (fn [wx wy] (solid? (tile-at tiles (js/Math.floor (/ wx T)) (js/Math.floor (/ wy T)))))
+                      wall? (solid-at? nx ny)
+                      hit? (and (<= (:hurt p 0) 0)
+                                (< (- (:x p) 2) nx (+ (:x p) player-w 2))
+                                (< (:y p) ny (+ (:y p) player-h)))]
+                  (cond
+                    hit? (-> st
+                             (update :player assoc :hp (max 0 (- (:hp p max-hp) 1)) :hurt 50
+                                     :vx (if (neg? vx) -4 4) :vy -3 :climbing? false)
+                             (update :particles into (spark nx ny 8)))
+                    ;; a bolt bounces off walls, floors and platforms `laser-bounces` times,
+                    ;; turning back along whichever direction ran into the tile
+                    (and wall? (< (:bounces l 0) laser-bounces))
+                    (let [flip-x? (solid-at? nx y)
+                          flip-y? (solid-at? x ny)
+                          [flip-x? flip-y?] (if (or flip-x? flip-y?) [flip-x? flip-y?] [true true])]
+                      (-> st
+                          (update :lasers conj (assoc l
+                                                      :vx (if flip-x? (- vx) vx)
+                                                      :vy (if flip-y? (- vy) vy)
+                                                      :bounces (inc (:bounces l 0))
+                                                      :life (- life dt)))
+                          (update :particles into (spark x y 7))))
+                    wall? (update st :particles into (spark nx ny 5))
+                    (<= life 0) st
+                    :else (update st :lasers conj (assoc l :x nx :y ny :life (- life dt))))))
+              (assoc st :lasers [])
+              lasers))))
+
 (defn- step-boss!
-  "Moves the Lord of Goo, adds the minions it throws to the slimes and hurts the player
-  on contact."
+  "Moves the Lord of Goo or the Droid of Goo, adds the minions it throws to the slimes and hurts the player
+  on contact. The Droid of Goo also fires its lasers."
   [state tiles dt]
+  (when (or (:lasers @state) (:blast @state))
+    (swap! state step-lasers tiles dt))
   (when (:boss @state)
+    (swap! state fire-lasers dt)
     (swap! state
            (fn [{:keys [boss player enemies] :as st}]
-             (let [dir (if (< (+ (:x player) (/ player-w 2)) (+ (:x boss) (/ boss-w 2))) -1 1)
-                   [b thrown] (move-boss tiles boss dir (count (filter :minion? enemies)) dt)
+             (let [droid? (= :droid (:kind boss))
+                   dir (if (< (+ (:x player) (/ player-w 2)) (+ (:x boss) (/ (:w boss) 2))) -1 1)
+                   [b thrown] ((if droid? move-droid move-boss)
+                               tiles boss dir (count (filter :minion? enemies)) dt)
                    hit? (and (<= (:hurt player 0) 0) (touching? player b))]
                (cond-> (-> st
                            (assoc :boss (dissoc b :landed?))
                            (update :enemies (fnil into []) thrown))
                  (:landed? b)
-                 (update :particles into (map #(assoc % :x (+ (:x b) (* boss-w (js/Math.random)))
-                                                      :y (+ (:y b) boss-h -4))
-                                              (puff b "rgba(120,220,120,0.8)" 10)))
+                 (update :particles into (map #(assoc % :x (+ (:x b) (* (:w b) (js/Math.random)))
+                                                      :y (+ (:y b) (:h b) -4))
+                                              (puff b (if droid? "rgba(200,205,215,0.8)" "rgba(120,220,120,0.8)") 10)))
                  (seq thrown)
-                 (update :particles into (puff (first thrown) "#8fe86b" 6))
+                 (update :particles into (mapcat #(puff % (if droid? "#ffd54a" "#8fe86b") 6) thrown))
                  hit? (update :player assoc
                               :vx (* 8 (- dir)) :vy -6 :hurt 60 :climbing? false
                               :hp (max 0 (- (:hp player max-hp) (:dmg b))))))))))
 
 (defn- strike-boss
-  "Hits the Lord of Goo when it is in front of the pickaxe and within reach. Returns
-  nil when the pickaxe does not reach it, `:loot` when it dies and `:hit` otherwise."
+  "Hits the Lord of Goo or the Droid of Goo when it is in front of the pickaxe and
+  within reach. Returns nil when the pickaxe does not reach it, `:loot` when it dies
+  and `:hit` otherwise."
   [state]
   (let [{:keys [player boss]} @state]
     (when boss
-      (let [[hx hy] (hand player)
+      (let [{:keys [w h]} boss
+            droid? (= :droid (:kind boss))
+            [hx hy] (hand player)
             [ax ay] (or (:aim-at player) [(+ hx (:facing player)) hy])
-            nx (max (:x boss) (min hx (+ (:x boss) boss-w)))
-            ny (max (:y boss) (min hy (+ (:y boss) boss-h)))
+            nx (max (:x boss) (min hx (+ (:x boss) w)))
+            ny (max (:y boss) (min hy (+ (:y boss) h)))
             d (js/Math.hypot (- nx hx) (- ny hy))
-            cx (- (+ (:x boss) (/ boss-w 2)) hx)
-            cy (- (+ (:y boss) (/ boss-h 2)) hy)
-            facing? (> (+ (* cx (- ax hx)) (* cy (- ay hy))) 0)]
+            cx (- (+ (:x boss) (/ w 2)) hx)
+            cy (- (+ (:y boss) (/ h 2)) hy)
+            facing? (> (+ (* cx (- ax hx)) (* cy (- ay hy))) 0)
+            hit-color (if droid? "#c9ced6" slime-color)]
         (when (and (<= d (+ reach 8)) (or (< d 20) facing?))
           (let [hp (dec (:hp boss))
-                {:keys [x y]} boss]
-            (if (pos? hp)
+                {:keys [x y]} boss
+                [name reward floor flag] (if droid?
+                                           ["Droid of Goo" droid-reward hall-floor :droid-beaten?]
+                                           ["Lord of Goo" boss-reward arena-floor :goo-beaten?])]
+            (cond
+              ;; the Droid of Goo's shield takes every hit until it breaks
+              (pos? (:shield boss 0))
+              (let [left (dec (:shield boss))
+                    sparks (fn [n speed]
+                             (for [i (range n)
+                                   :let [a (* 2 js/Math.PI (js/Math.random))
+                                         v (* speed (+ 0.4 (js/Math.random)))]]
+                               {:x (+ x (/ w 2) (* 0.5 (+ w 24) (js/Math.cos a)))
+                                :y (+ y (/ h 2) (* 0.5 (+ h 20) (js/Math.sin a)))
+                                :vx (* v (js/Math.cos a)) :vy (- (* v (js/Math.sin a)) 1)
+                                :life (+ 20 (* 25 (js/Math.random)))
+                                :color (if (even? i) "#9ab8ff" "#d7b8ff") :i i}))]
+                (swap! state #(-> %
+                                  (update :boss assoc :shield left :shield-flash 8
+                                          :vx (if (neg? cx) 1.5 -1.5))
+                                  (update :particles into (sparks (if (pos? left) 5 48) (if (pos? left) 2 5)))
+                                  (cond-> (zero? left)
+                                    (-> (update :popups conj {:text "Shield broken!" :x (+ x (/ w 2)) :y (- y 24)
+                                                              :life 160})
+                                        ;; the shield bursts with a shock wave that throws the player back
+                                        (assoc :blast {:x (+ x (/ w 2)) :y (+ y (/ h 2)) :t 0})
+                                        (update :boss assoc :laser-in 90 :charge 0)
+                                        ;; away from the droid, whose centre lies `cx` from the hand
+                                        (update :player assoc :vx (if (neg? cx) 9 -9) :vy -7
+                                                :flung? true :climbing? false)))))
+                :hit)
+
+              (pos? hp)
               (do (swap! state #(-> %
                                     (update :boss assoc :hp hp :flash 8
                                             :vx (if (neg? cx) 2 -2))
-                                    (update :particles into (puff boss slime-color 5))))
+                                    (update :particles into (puff (assoc boss :y (+ y (/ h 3))) hit-color 5))))
                   :hit)
+
+              :else
               (do (swap! state
                          (fn [st]
                            (-> st
-                               (dissoc :boss)
-                               (assoc :goo-beaten? true)
-                               (tally :goo 1)
+                               (dissoc :boss :lasers)
+                               (assoc flag true)
+                               (tally (if droid? :droid :goo) 1)
                                (update :particles into
-                                       (mapcat #(puff % "#8fe86b" 8) (filter :minion? (:enemies st))))
+                                       (mapcat #(puff % (if (:droid? %) "#c9ced6" "#8fe86b") 8)
+                                               (filter :minion? (:enemies st))))
                                (update :enemies #(filterv (complement :minion?) %))
                                (assoc :portal {:x (- (* T 240) (/ portal-w 2))
-                                               :y (- (* T arena-floor) portal-h)})
-                               (add-coins boss-reward)
+                                               :y (- (* T floor) portal-h)})
+                               (add-coins reward)
                                (update :particles into
                                        (mapcat (fn [i]
-                                                 (puff {:x (+ x (* i 18)) :y (+ y (* (mod i 3) 18))}
-                                                       (if (even? i) slime-color "#ffd54a") 10))
+                                                 (puff {:x (+ x (* i (/ w 5))) :y (+ y (* (mod i 3) (/ h 4)))}
+                                                       (if (even? i) hit-color "#ffd54a") 10))
                                                (range 6)))
                                (update :popups conj
-                                       {:text (str "Lord of Goo defeated! +" boss-reward) :icon :coin
-                                        :x (+ x (/ boss-w 2)) :y (- y 10) :life 200}
-                                       {:text "A portal back opened in the middle of the arena"
-                                        :x (+ x (/ boss-w 2)) :y (- y 32) :life 200}))))
+                                       {:text (str name " defeated! +" reward) :icon :coin
+                                        :x (+ x (/ w 2)) :y (- y 10) :life 200}
+                                       {:text (if droid?
+                                                "A door back to space opened in the middle of the hall"
+                                                "A portal back opened in the middle of the arena")
+                                        :x (+ x (/ w 2)) :y (- y 32) :life 200}))))
                   :loot))))))))
 
 (def drone-w 28)
@@ -2378,7 +2646,8 @@
                      (first (filter #(near? (+ (:x %) (/ alien-w 2)) (+ (:y %) (/ alien-h 2)) 22) aliens)))]
       (cond-> (assoc st :aliens aliens :stars stars :star-in star-in)
         (pos? got)
-        (-> (stash [(assoc star-item :count got)])
+        (-> (assoc :stars-total (+ (or (:stars-total st) (star-count-in (:bag st))) got))
+            (stash [(assoc star-item :count got)])
             (tally :stars got)
             (assoc :star-shop? true)
             (update :popups conj {:text (str "+" got " Star") :icon :star :x px :y (- (:y player) 10) :life 90}))
@@ -2387,6 +2656,229 @@
                 :vx (if (neg? (wrap-delta (- (+ (:x touching) (/ alien-w 2)) px) (* T space-w))) 6 -6)
                 :vy -3 :hurt 50 :climbing? false
                 :hp (max 0 (- (:hp player max-hp) 1)))))))
+
+;; the alien mothership comes to outer space once the player has collected
+;; `mothership-stars` stars, and stays until the Droid of Goo inside it is beaten
+(def mothership-stars 50)
+(def mothership-w 176)
+(def mothership-h 72)
+
+(defn- stars-collected
+  "Returns how many stars the player has collected, counting the ones in the bag for
+  games from before the total was kept."
+  [st]
+  (max (:stars-total st 0) (star-count-in (:bag st))))
+
+(defn- in-space
+  "Brings `v` into the stretch of `n` pixels of outer space that starts at `v0`."
+  [v v0 n]
+  (+ v0 (mod (- v v0) n)))
+
+(defn- step-mothership
+  "Sends the mothership toward the player once enough stars are collected, and flies
+  it to its spot beside the player, where it hovers."
+  [{:keys [realm player mothership] :as st} dt]
+  (cond
+    (or (not= realm :space) (:droid-beaten? st)) st
+
+    (nil? mothership)
+    (if (>= (stars-collected st) mothership-stars)
+      (let [{:keys [x y]} player
+            side (if (< (js/Math.random) 0.5) -1 1)
+            wpx (* T space-w) hpx (* T space-h)]
+        (-> st
+            (assoc :mothership {:x (in-space (+ x (* side 700)) (* T space-x0) wpx)
+                                :y (in-space (- y 400) (* T space-y0) hpx)
+                                :tx (in-space (+ x (* side 160) (- (/ mothership-w 2))) (* T space-x0) wpx)
+                                :ty (in-space (- y 150) (* T space-y0) hpx)
+                                :arriving? true})
+            (update :popups conj {:text "An alien mothership is coming!"
+                                  :x (+ x (/ player-w 2)) :y (- y 30) :life 240})))
+      st)
+
+    (:arriving? mothership)
+    (let [{:keys [x y tx ty]} mothership
+          wpx (* T space-w) hpx (* T space-h)
+          dx (wrap-delta (- tx x) wpx)
+          dy (wrap-delta (- ty y) hpx)
+          d (js/Math.hypot dx dy)
+          step (* 3 dt)]
+      (if (<= d step)
+        (assoc st :mothership {:x tx :y ty})
+        (assoc st :mothership (assoc mothership
+                                     :x (in-space (+ x (* step (/ dx d))) (* T space-x0) wpx)
+                                     :y (in-space (+ y (* step (/ dy d))) (* T space-y0) hpx)))))
+
+    :else st))
+
+(defn- near-mothership
+  "Returns the mothership moved to its copy nearest the player, as outer space wraps."
+  [{:keys [player mothership]}]
+  (when mothership
+    (let [px (:x player) py (:y player)]
+      (assoc mothership
+             :x (+ px (wrap-delta (- (:x mothership) px) (* T space-w)))
+             :y (+ py (wrap-delta (- (:y mothership) py) (* T space-h)))))))
+
+(defn mothership-aimed?
+  "Checks that the player in outer space aims the pickaxe at the hovering mothership
+  within reach."
+  [{:keys [realm player mothership] :as st}]
+  (and (= realm :space) mothership (not (:arriving? mothership))
+       (box-aimed? player (near-mothership st) mothership-w mothership-h)))
+
+(defn enter-mothership
+  "Takes the player into the hall of the mothership and wakes the Droid of Goo."
+  [{:keys [player] :as st}]
+  ;; the hall is built afresh on each visit, so it always has its latest look
+  (let [st (assoc-in st [:worlds :mothership] (generate-mothership))
+        st (switch-realm st :mothership)
+        px (* T (+ hall-x0 4))
+        py (- (* T hall-floor) player-h 0.5)]
+    (-> st
+        (assoc :portal nil :enemies [] :boss (new-droid)
+               :left-space-at (select-keys player [:x :y]))
+        (update :player assoc :x px :y py :vx 0 :vy 0 :climbing? false :facing 1
+                :low-g? false :ship-g? true :swing swing-frames)
+        (update :popups conj {:text "Inside the mothership… the Droid of Goo wakes up!"
+                              :x (+ px 120) :y (- py 30) :life 200}))))
+
+(defn leave-mothership
+  "Takes the player back to outer space where they boarded. A beaten mothership flies
+  away."
+  [st]
+  (let [{:keys [x y]} (or (:left-space-at st) (get-in st [:worlds :space :ship]))
+        beaten? (:droid-beaten? st)
+        st (switch-realm st :space)]
+    (-> st
+        (dissoc :boss :left-space-at)
+        (cond-> beaten? (dissoc :mothership))
+        (update :player assoc :x x :y y :vx 0 :vy 0 :climbing? false
+                :low-g? true :ship-g? false :swing swing-frames)
+        (update :popups conj {:text (if beaten? "Back in space. The mothership flies away!" "Back in space")
+                              :x (+ x (/ player-w 2)) :y (- y 14) :life 180}))))
+
+(defn- draw-mothership
+  "Draws the alien mothership as a wide silver saucer with a glowing green dome and
+  blinking lights, bobbing gently in place."
+  [^js ctx {:keys [x y arriving?]} t cam-x cam-y]
+  (let [bob (if arriving? 0 (* 3 (js/Math.sin (/ t 500))))
+        sx (js/Math.round (- x cam-x))
+        sy (js/Math.round (+ (- y cam-y) bob))
+        cx (+ sx (/ mothership-w 2))
+        w2 (/ mothership-w 2)]
+    ;; dome
+    (set! (.-fillStyle ctx) "#7cff9a")
+    (.beginPath ctx)
+    (.ellipse ctx cx (+ sy 26) 34 24 0 js/Math.PI (* 2 js/Math.PI))
+    (.fill ctx)
+    (set! (.-fillStyle ctx) "rgba(255,255,255,0.45)")
+    (.beginPath ctx)
+    (.ellipse ctx (- cx 12) (+ sy 14) 8 5 -0.4 0 (* 2 js/Math.PI))
+    (.fill ctx)
+    ;; saucer body
+    (set! (.-fillStyle ctx) "#9aa1b0")
+    (.beginPath ctx)
+    (.ellipse ctx cx (+ sy 40) w2 18 0 0 (* 2 js/Math.PI))
+    (.fill ctx)
+    (set! (.-fillStyle ctx) "#d4d9e2")
+    (.beginPath ctx)
+    (.ellipse ctx cx (+ sy 34) (- w2 6) 11 0 js/Math.PI (* 2 js/Math.PI))
+    (.fill ctx)
+    (set! (.-fillStyle ctx) "#5d6578")
+    (.beginPath ctx)
+    (.ellipse ctx cx (+ sy 50) (- w2 30) 8 0 0 js/Math.PI)
+    (.fill ctx)
+    ;; blinking lights round the rim
+    (doseq [i (range 9)]
+      (let [lx (+ sx 16 (* i (/ (- mothership-w 32) 8)))
+            on? (even? (+ i (js/Math.floor (/ t 250))))]
+        (disc ctx (if on? "#ffd54a" "#8a6a20") lx (+ sy 42) 3)))))
+
+;; what furnishes the hall inside the mothership, in tiles: terminals and portholes on
+;; the back wall at their top-left corners, and goo tanks standing on the floor
+(def hall-terminals [[204 45] [237 44] [270 45]])
+(def hall-portholes [[215 46] [259 45]])
+(def hall-tanks [[218.5] [229] [252] [262.5] [277]])
+
+(defn- draw-hall
+  "Draws the inside of the mothership in front of its back wall: wall ribs, glowing
+  light strips along the ceiling and floor, terminals with blinking alien signs,
+  portholes onto a purple nebula, goo tanks with rising bubbles and pipes up to the
+  ceiling, and goo dripping from the ceiling."
+  [^js ctx t vw cam-x cam-y]
+  (let [ox (- cam-x) oy (- cam-y)
+        x0 (+ ox (* T hall-x0)) x1 (+ ox (* T hall-x1))
+        top (+ oy (* T hall-top)) floor (+ oy (* T hall-floor))
+        rect (fn [color x y w h] (set! (.-fillStyle ctx) color) (.fillRect ctx x y w h))]
+    (when (and (< x0 vw) (> x1 0))
+      ;; ribs and a band along the back wall
+      (doseq [i (range 0 (- hall-x1 hall-x0) 5)]
+        (rect "rgba(150,135,230,0.13)" (+ x0 (* i T)) top 3 (- floor top)))
+      (rect "rgba(150,135,230,0.10)" x0 (+ top (* 9 T)) (- x1 x0) 6)
+      ;; light strips with running dots
+      (doseq [y [(+ top 1) (- floor 4)]]
+        (rect "rgba(110,255,220,0.55)" x0 y (- x1 x0) 3)
+        (doseq [i (range 0 (- hall-x1 hall-x0) 2)
+                :let [on? (= (mod (- i (js/Math.floor (/ t 90))) 8) 0)]]
+          (rect (if on? "#eafff8" "rgba(110,255,220,0.8)") (+ x0 (* i T) 6) (- y 1) 4 5)))
+      ;; portholes
+      (doseq [[tx ty] hall-portholes
+              :let [cx (+ ox (* T tx) 16) cy (+ oy (* T ty) 16)]]
+        (disc ctx "#6a649a" cx cy 17)
+        (disc ctx "#1a0f3a" cx cy 13)
+        (disc ctx "rgba(200,90,255,0.45)" (- cx 3) (+ cy 2) 8)
+        (disc ctx "rgba(90,200,255,0.35)" (+ cx 4) (- cy 3) 6)
+        (doseq [k (range 6)]
+          (rect "#ffffff" (+ cx -9 (* 18 (hash2 k tx))) (+ cy -9 (* 18 (hash2 tx k))) 1 1))
+        (disc ctx "#7cff9a" (+ cx 6) (+ cy 5) 3)
+        (rect "rgba(255,255,255,0.35)" (- cx 8) (- cy 9) 5 2))
+      ;; terminals
+      (doseq [[tx ty] hall-terminals
+              :let [sx (+ ox (* T tx)) sy (+ oy (* T ty))]]
+        (rect "#2a2540" sx sy 52 40)
+        (rect "#6a649a" sx sy 52 2)
+        (rect "rgba(110,255,220,0.25)" (+ sx 2) (+ sy 3) 48 30)
+        (rect "#0b3b36" (+ sx 4) (+ sy 5) 44 26)
+        (doseq [row (range 4) col (range 7)
+                :let [k (js/Math.floor (/ (+ t (* 97 tx)) 450))]
+                :when (< (hash2 (+ col (* 7 k)) (+ row tx)) 0.6)]
+          (let [gx (+ sx 7 (* col 6)) gy (+ sy 8 (* row 6))
+                shape (js/Math.floor (* 3 (hash2 (+ row k) (+ col ty))))]
+            (case shape
+              0 (rect "#7cfff0" gx gy 3 3)
+              1 (do (rect "#7cfff0" gx gy 3 1) (rect "#7cfff0" (+ gx 1) gy 1 3))
+              (do (rect "#c58cff" gx gy 1 3) (rect "#c58cff" (+ gx 2) gy 1 3)))))
+        (rect "rgba(124,255,240,0.25)" (+ sx 4) (+ sy 5 (mod (/ t 40) 26)) 44 2)
+        (rect "#2a2540" (+ sx 22) (+ sy 40) 8 6)
+        (disc ctx (if (even? (js/Math.floor (/ (+ t (* 300 tx)) 350))) "#ff3b3b" "#5a1a1a") (+ sx 46) (+ sy 37) 1.5)
+        (disc ctx "#7cff9a" (+ sx 40) (+ sy 37) 1.5))
+      ;; goo tanks with pipes up to the ceiling
+      (doseq [[tx] hall-tanks
+              :let [sx (js/Math.round (+ ox (* T tx))) h 46 sy (- floor h)
+                    level (+ 0.62 (* 0.04 (js/Math.sin (+ (/ t 500) tx))))]]
+        (rect "#5d5890" (+ sx 7) top 6 (- sy top))
+        (rect "rgba(124,255,154,0.6)" (+ sx 9) top 2 (- sy top))
+        (rect "rgba(190,255,225,0.16)" sx (+ sy 4) 20 (- h 8))
+        (let [gy (+ sy 4 (* (- 1 level) (- h 8)))]
+          (rect "rgba(84,214,104,0.75)" sx gy 20 (- (+ sy h -4) gy))
+          (doseq [i (range 3)]
+            (let [k (/ (mod (+ t (* i 600) (* 37 tx)) 1500) 1500)]
+              (disc ctx "rgba(220,255,220,0.7)" (+ sx 5 (* 5 i)) (- (+ sy h -6) (* k (- (+ sy h -6) gy))) 1.5))))
+        (rect "rgba(255,255,255,0.35)" (+ sx 3) (+ sy 7) 2 (- h 16))
+        (rect "#6a649a" (- sx 2) sy 24 5)
+        (rect "#6a649a" (- sx 2) (- floor 5) 24 5))
+      ;; goo dripping from the ceiling
+      (doseq [i (range 7)
+              :let [tx (+ hall-x0 6 (* i 11))
+                    sx (+ ox (* T tx) (* 8 (hash2 i 9)))
+                    period (+ 1800 (* 400 (hash2 i 4)))
+                    k (/ (mod (+ t (* i 777)) period) period)]]
+        (rect "rgba(84,214,104,0.85)" (- sx 3) (+ top 3) 6 4)
+        (if (< k 0.5)
+          (disc ctx "rgba(84,214,104,0.9)" sx (+ top 8) (* 3 (/ k 0.5)))
+          (let [fall (* (- k 0.5) 2)]
+            (disc ctx (str "rgba(84,214,104," (- 0.9 (* 0.8 fall)) ")") sx (+ top 8 (* fall fall 220)) 2.5)))))))
 
 (defn- strike-alien
   "Hits the nearest alien in front of the pickaxe and within reach. Returns nil when the
@@ -3298,7 +3790,220 @@
             (rect "#c9a227" 13 21 6 7)
             (rect "#1b241e" 15 23 2 3))))))
 
-(defn- draw-boss [^js ctx {:keys [x y vy ground? flash]} t cam-x cam-y]
+(defn- draw-shield
+  "Draws the energy shield round the Droid of Goo while it holds: a see-through
+  blue-violet bubble with a pulsing pattern of hexagons, flashing when hit and showing
+  more cracks the weaker it gets."
+  [^js ctx {:keys [x y w h shield shield-flash]} t cam-x cam-y]
+  (when (pos? (or shield 0))
+    (let [cx (- (+ x (/ w 2)) cam-x)
+          cy (- (+ y (/ h 2)) cam-y)
+          rx (+ (/ w 2) 16)
+          ry (+ (/ h 2) 12)
+          hit? (pos? (or shield-flash 0))
+          pulse (* 0.5 (+ 1 (js/Math.sin (/ t 300))))
+          g (.createRadialGradient ctx cx cy 4 cx cy (max rx ry))]
+      (.addColorStop g 0 "rgba(140,170,255,0.04)")
+      (.addColorStop g 0.75 (if hit? "rgba(230,235,255,0.35)" "rgba(140,150,255,0.14)"))
+      (.addColorStop g 1 (if hit? "rgba(255,255,255,0.6)" "rgba(190,150,255,0.32)"))
+      (.save ctx)
+      (.beginPath ctx)
+      (.ellipse ctx cx cy rx ry 0 0 (* 2 js/Math.PI))
+      (set! (.-fillStyle ctx) g)
+      (.fill ctx)
+      ;; hexagons, clipped to the bubble
+      (.clip ctx)
+      (set! (.-strokeStyle ctx) (str "rgba(170,200,255," (if hit? 0.7 (+ 0.14 (* 0.14 pulse))) ")"))
+      (set! (.-lineWidth ctx) 1)
+      (let [s 9
+            dx (* s 1.5)
+            dy (* s (js/Math.sqrt 3))]
+        (doseq [col (range -5 6) row (range -5 6)
+                :let [hx (+ cx (* col dx))
+                      hy (+ cy (* row dy) (if (odd? col) (/ dy 2) 0))]]
+          (.beginPath ctx)
+          (doseq [k (range 7)
+                  :let [a (* k (/ js/Math.PI 3))
+                        px (+ hx (* (- s 1) (js/Math.cos a)))
+                        py (+ hy (* (- s 1) (js/Math.sin a)))]]
+            (if (zero? k) (.moveTo ctx px py) (.lineTo ctx px py)))
+          (.stroke ctx)))
+      ;; cracks, one more for each fifth of the shield lost
+      (let [lost (- 1 (/ shield droid-shield-max))
+            n (js/Math.floor (* 5 lost))]
+        (set! (.-strokeStyle ctx) "rgba(255,255,255,0.75)")
+        (set! (.-lineWidth ctx) 1.5)
+        (doseq [i (range n)
+                :let [a0 (* 2 js/Math.PI (hash2 i 41))]]
+          (.beginPath ctx)
+          (.moveTo ctx (+ cx (* rx (js/Math.cos a0))) (+ cy (* ry (js/Math.sin a0))))
+          (doseq [k (range 1 5)
+                  :let [r (- 1 (* k 0.14))
+                        a (+ a0 (* 0.35 (- (hash2 i (+ k 7)) 0.5)))]]
+            (.lineTo ctx (+ cx (* rx r (js/Math.cos a))) (+ cy (* ry r (js/Math.sin a)))))
+          (.stroke ctx)))
+      (.restore ctx)
+      ;; bright rim
+      (set! (.-strokeStyle ctx) (if hit? "rgba(255,255,255,0.95)" (str "rgba(175,160,255," (+ 0.55 (* 0.3 pulse)) ")")))
+      (set! (.-lineWidth ctx) 2)
+      (.beginPath ctx)
+      (.ellipse ctx cx cy rx ry 0 0 (* 2 js/Math.PI))
+      (.stroke ctx)
+      (set! (.-fillStyle ctx) "rgba(255,255,255,0.5)")
+      (.beginPath ctx)
+      (.ellipse ctx (- cx (* 0.45 rx)) (- cy (* 0.6 ry)) 8 4 -0.6 0 (* 2 js/Math.PI))
+      (.fill ctx))))
+
+(defn- draw-lasers
+  "Draws the laser bolts as short red beams with a glow, pointing the way they fly."
+  [^js ctx lasers cam-x cam-y]
+  (doseq [{:keys [x y vx vy]} lasers
+          :let [sx (- x cam-x) sy (- y cam-y)
+                tx (- sx (* 3.5 vx)) ty (- sy (* 3.5 vy))]]
+    (set! (.-lineCap ctx) "round")
+    (doseq [[color width] [["rgba(255,40,40,0.35)" 7] ["#ff3b3b" 3.5] ["#ffe0e0" 1.5]]]
+      (set! (.-strokeStyle ctx) color)
+      (set! (.-lineWidth ctx) width)
+      (.beginPath ctx)
+      (.moveTo ctx tx ty)
+      (.lineTo ctx sx sy)
+      (.stroke ctx))
+    (set! (.-lineCap ctx) "butt")))
+
+(defn- draw-blast
+  "Draws the burst of the broken shield: a white flash over the screen and a
+  spreading ring of light that fades."
+  [^js ctx {:keys [x y t]} vw vh cam-x cam-y]
+  (let [k (/ t blast-frames)
+        sx (- x cam-x) sy (- y cam-y)]
+    (when (< t 10)
+      (set! (.-fillStyle ctx) (str "rgba(235,240,255," (* 0.55 (- 1 (/ t 10))) ")"))
+      (.fillRect ctx 0 0 vw vh))
+    (doseq [[r a w] [[(+ 30 (* 260 k)) (- 1 k) 6] [(+ 20 (* 180 k)) (* 0.7 (- 1 k)) 3]]]
+      (set! (.-strokeStyle ctx) (str "rgba(185,170,255," (max 0 a) ")"))
+      (set! (.-lineWidth ctx) w)
+      (.beginPath ctx)
+      (.ellipse ctx sx sy r (* 0.8 r) 0 0 (* 2 js/Math.PI))
+      (.stroke ctx))))
+
+(defn- draw-spring
+  "Draws a coiled metal spring standing at screen x `cx` from `bottom` up to `top`."
+  [^js ctx cx top bottom]
+  (let [coils 5
+        step (/ (- bottom top) (* 2 coils))]
+    (set! (.-strokeStyle ctx) "#aab2c0")
+    (set! (.-lineWidth ctx) 2)
+    (.beginPath ctx)
+    (.moveTo ctx cx bottom)
+    (doseq [i (range (* 2 coils))]
+      (.lineTo ctx (+ cx (if (even? i) -6 6)) (- bottom (* (+ i 0.5) step))))
+    (.lineTo ctx cx top)
+    (.stroke ctx)
+    (set! (.-fillStyle ctx) "#5d6578")
+    (.fillRect ctx (- cx 7) (- bottom 3) 14 3)))
+
+(defn- draw-droid
+  "Draws the Droid of Goo: a wobbling, see-through blob of green goo with bubbles
+  inside, a metal visor with red LED eyes and an antenna, standing on two metal
+  springs that squash when it lands and stretch while it flies. Its goo opens wide
+  while it lets out minions."
+  [^js ctx {:keys [x y flash facing mode ground? hop vy squash]} t cam-x cam-y]
+  (let [sx (js/Math.round (- x cam-x))
+        sy (js/Math.round (- y cam-y))
+        bottom (+ sy droid-h)
+        crouch (if (and ground? (< (or hop 99) 8)) (* 0.6 (- 1 (/ (max 0 hop) 8))) 0)
+        sq (max (or squash 0) crouch)
+        spring (cond (not ground?) (+ droid-spring (if (neg? vy) 4 2))
+                     :else (* droid-spring (- 1 (* 0.55 sq))))
+        blob-bottom (- bottom spring 2)
+        wob (* 1.5 (js/Math.sin (/ t 140)))
+        bw (+ droid-w (* 8 sq) wob)
+        bh (- droid-h droid-spring 2 (* 6 sq) wob)
+        bx (+ sx (/ (- droid-w bw) 2))
+        by (- blob-bottom bh)
+        cx (+ sx (/ droid-w 2))
+        f (or facing 1)
+        open? (= :deploy mode)
+        rect (fn [color rx ry rw rh]
+               (set! (.-fillStyle ctx) color)
+               (.fillRect ctx rx ry rw rh))]
+    ;; springs and the metal plate they hold up
+    (draw-spring ctx (+ sx 14) blob-bottom bottom)
+    (draw-spring ctx (+ sx droid-w -14) blob-bottom bottom)
+    (rect "#6a7288" (+ bx 6) (- blob-bottom 4) (- bw 12) 6)
+    ;; the goo body
+    (set! (.-fillStyle ctx) (if (pos? flash) "rgba(255,255,255,0.95)" "rgba(84,214,104,0.82)"))
+    (.beginPath ctx)
+    (.roundRect ctx bx by bw (- bh 2) #js [26 26 10 10])
+    (.fill ctx)
+    (set! (.-fillStyle ctx) "rgba(30,120,50,0.45)")
+    (.beginPath ctx)
+    (.roundRect ctx (+ bx 4) (+ by (* 0.6 bh)) (- bw 8) (- (* 0.4 bh) 4) #js [4 4 8 8])
+    (.fill ctx)
+    (set! (.-fillStyle ctx) "rgba(255,255,255,0.4)")
+    (.beginPath ctx)
+    (.ellipse ctx (+ bx 14) (+ by 10) 7 4 -0.5 0 (* 2 js/Math.PI))
+    (.fill ctx)
+    ;; bubbles rising through the goo
+    (doseq [i (range 5)]
+      (let [period (+ 1400 (* 300 i))
+            k (/ (mod (+ t (* i 517)) period) period)
+            bxx (+ bx 8 (* (- bw 16) (hash2 i 7)) (* 2 (js/Math.sin (+ (/ t 200) i))))
+            byy (- blob-bottom 6 (* k (- bh 12)))]
+        (disc ctx "rgba(210,255,210,0.55)" bxx byy (+ 1.5 (* 1.5 (hash2 i 3))))))
+    ;; drips hanging off the sides
+    (doseq [[dx ph] [[8 0] [(- bw 10) 2]]]
+      (let [len (+ 3 (* 3 (js/Math.abs (js/Math.sin (+ (/ t 300) ph)))))]
+        (rect "rgba(84,214,104,0.82)" (+ bx dx) (- blob-bottom 6) 3 (+ 4 len))
+        (disc ctx "rgba(84,214,104,0.9)" (+ bx dx 1.5) (+ blob-bottom -2 len) 2.5)))
+    ;; mouth that opens while minions come out
+    (when open?
+      (set! (.-fillStyle ctx) "#0f3a1a")
+      (.beginPath ctx)
+      (.ellipse ctx cx (+ by (* 0.68 bh)) 12 8 0 0 (* 2 js/Math.PI))
+      (.fill ctx)
+      (disc ctx "#7cff9a" cx (+ by (* 0.68 bh)) 3))
+    ;; metal visor with red LED eyes
+    (let [vy0 (+ by 14)
+          vw (- bw 14)
+          vx0 (+ bx 7)
+          ex (* 3 f)
+          glow (+ 0.7 (* 0.3 (js/Math.sin (/ t 150))))]
+      (set! (.-fillStyle ctx) "#9aa1b0")
+      (.beginPath ctx)
+      (.roundRect ctx vx0 vy0 vw 14 4)
+      (.fill ctx)
+      (rect "#1a1d24" (+ vx0 3) (+ vy0 3) (- vw 6) 8)
+      (rect (str "rgba(255,59,59," glow ")") (+ cx -13 ex) (+ vy0 4) 8 6)
+      (rect (str "rgba(255,59,59," glow ")") (+ cx 5 ex) (+ vy0 4) 8 6)
+      (rect "rgba(255,210,210,0.9)" (+ cx -12 ex) (+ vy0 5) 2 2)
+      (rect "rgba(255,210,210,0.9)" (+ cx 6 ex) (+ vy0 5) 2 2)
+      ;; a scan light sweeps along the visor
+      (rect "rgba(255,120,120,0.35)" (+ vx0 3 (* (- vw 10) (* 0.5 (+ 1 (js/Math.sin (/ t 400)))))) (+ vy0 3) 4 8)
+      (rect "#d4d9e2" vx0 vy0 vw 1)
+      (disc ctx "#5d6578" (+ vx0 2) (+ vy0 7) 1.5)
+      (disc ctx "#5d6578" (+ vx0 vw -2) (+ vy0 7) 1.5))
+    ;; antenna
+    (rect "#8a93a6" (- cx 1) (- by 9) 2 11)
+    (disc ctx (if (even? (js/Math.floor (/ t 200))) "#ff3b3b" "#7cff9a") cx (- by 10) 3)))
+
+(declare draw-goo)
+
+(defn- draw-boss [^js ctx {:keys [x y vy ground? flash] :as boss} t cam-x cam-y]
+  (if (= :droid (:kind boss))
+    (do (draw-droid ctx boss t cam-x cam-y)
+        (draw-shield ctx boss t cam-x cam-y)
+        ;; the eyes glow brighter and bigger while charging a laser shot
+        (when (pos? (:charge boss 0))
+          (let [k (- 1 (/ (:charge boss) laser-charge))]
+            (doseq [[ex ey] (droid-eyes boss)
+                    :let [sx (- ex cam-x) sy (- ey cam-y)]]
+              (disc ctx (str "rgba(255,40,40," (* 0.35 k) ")") sx sy (+ 4 (* 10 k)))
+              (disc ctx (str "rgba(255,120,120," (+ 0.4 (* 0.5 k)) ")") sx sy (+ 2 (* 4 k)))
+              (disc ctx "rgba(255,235,235,0.95)" sx sy (+ 1 (* 2 k)))))))
+    (draw-goo ctx x y vy ground? flash t cam-x cam-y)))
+
+(defn- draw-goo [^js ctx x y vy ground? flash t cam-x cam-y]
   (let [sx (js/Math.round (- x cam-x))
         sy (js/Math.round (- y cam-y))
         squash (if ground? (* 3 (js/Math.sin (/ t 160))) (max -8 (min 8 (* -1.2 vy))))
@@ -3336,14 +4041,26 @@
       (set! (.-fillStyle ctx) "#e0453a")
       (.fillRect ctx (- cx 3) (- top 3) 6 6))))
 
-(defui boss-bar [{:keys [hp]}]
-  ($ :div {:class "absolute left-1/2 top-4 w-[28rem] max-w-[60vw] -translate-x-1/2 rounded-md bg-black/60 px-4 py-2 text-white shadow-lg select-none"}
-     ($ :div {:class "mb-1 flex items-center justify-between text-sm"}
-        ($ :span {:class "flex items-center gap-1.5 font-bold tracking-wide"} ($ icons/icon {:id :crown :size 18}) "Lord of Goo")
-        ($ :span {:class "font-mono tabular-nums"} hp " / " boss-max-hp))
-     ($ :div {:class "h-4 w-full overflow-hidden rounded-sm border border-white/20 bg-green-950/80"}
-        ($ :div {:class "h-full bg-gradient-to-r from-lime-400 to-green-600 transition-[width] duration-150"
-                 :style {:width (str (* 100 (/ hp boss-max-hp)) "%")}}))))
+(defui boss-bar [{:keys [hp droid? shield]}]
+  (let [max-hp (if droid? droid-max-hp boss-max-hp)]
+    ($ :div {:class "absolute left-1/2 top-4 w-[28rem] max-w-[60vw] -translate-x-1/2 rounded-md bg-black/60 px-4 py-2 text-white shadow-lg select-none"}
+       (when (pos? shield)
+         ($ :<>
+            ($ :div {:class "mb-1 flex items-center justify-between text-xs text-indigo-200"}
+               ($ :span {:class "font-bold tracking-wide"} "Shield")
+               ($ :span {:class "font-mono tabular-nums"} shield " / " droid-shield-max))
+            ($ :div {:class "mb-2 h-2.5 w-full overflow-hidden rounded-sm border border-indigo-300/30 bg-indigo-950/80"}
+               ($ :div {:class "h-full bg-gradient-to-r from-sky-300 to-violet-500 transition-[width] duration-150"
+                        :style {:width (str (* 100 (/ shield droid-shield-max)) "%")}}))))
+       ($ :div {:class "mb-1 flex items-center justify-between text-sm"}
+          ($ :span {:class "flex items-center gap-1.5 font-bold tracking-wide"} ($ icons/icon {:id :crown :size 18})
+             (if droid? "Droid of Goo" "Lord of Goo"))
+          ($ :span {:class "font-mono tabular-nums"} hp " / " max-hp))
+       ($ :div {:class (str "h-4 w-full overflow-hidden rounded-sm border border-white/20 "
+                            (if droid? "bg-slate-900/80" "bg-green-950/80"))}
+          ($ :div {:class (str "h-full transition-[width] duration-150 bg-gradient-to-r "
+                               (if droid? "from-red-400 to-slate-400" "from-lime-400 to-green-600"))
+                   :style {:width (str (* 100 (/ hp max-hp)) "%")}})))))
 
 (def fluffy-r 9)
 (def fluffy-reach (* 6 T))
@@ -4325,6 +5042,7 @@
             ($ :li "Gravity is weak in space, so you can hop between asteroids; space wraps round, so flying on past one edge brings you in over the opposite one")
             ($ :li "Purple aliens float after you and hurt on touch; " alien-hp-min " to " alien-hp-max " pickaxe hits pop one for " alien-reward " coins")
             ($ :li "Touch the gold stars to collect them and sell them at the shop")
+            ($ :li "Once you have collected " mothership-stars " stars, an alien mothership flies over to you; hit it with the pickaxe to go aboard and fight the Droid of Goo for " droid-reward " coins. Its energy shield takes " droid-shield-max " hits before the droid itself can be hurt. Gravity in the ship is a little lighter than at home")
             ($ :li "Once you have a star, the shop also sells things for stars: a Magic Mirror to stand on the ground (hit it with the pickaxe to take it back), Firework Rockets, a Map of Space, and an Alien Tamer that turns the nearest alien into a tame friend who follows you like a Fluffy")))
        (when (pos? hidden)
          ($ :p {:class "mt-3 text-xs italic text-white/60"} "More tips appear here as you discover new things.")))))
@@ -5255,6 +5973,8 @@
         [at-shop? set-at-shop!] (use-state false)
         [hp set-hp!] (use-state max-hp)
         [boss-hp set-boss-hp!] (use-state nil)
+        [boss-droid? set-boss-droid!] (use-state false)
+        [boss-shield set-boss-shield!] (use-state 0)
         [menu? set-menu!] (use-state false)
         [bag set-bag!] (use-state [])
         [map? set-map!] (use-state false)
@@ -5432,23 +6152,31 @@
                                                        (:leap :perch) :boss-throw
                                                        :boss-ground)
                                               :space :asteroid-drift
+                                              ;; the droid's minion release plays the throwing part
+                                              :mothership (case (get-in @state [:boss :mode])
+                                                            nil :asteroid-drift
+                                                            :deploy :droid-throw
+                                                            :droid-ground)
                                               nil))
                              _ (swing! state (:tiles (here)) dt)
                              ;; the Slime Dimension stays as dark as night; the arena is dimly lit, and
-                             ;; space is bright enough that no slimes come out
-                             light (case (:realm @state) (:overworld :mountains) (:light tod) :arena 0.45 :space 0.8 0.15)
+                             ;; space is bright enough that no slimes come out; the mothership hall is
+                             ;; lit between the two, so neither slimes come out nor do minions vanish
+                             light (case (:realm @state) (:overworld :mountains) (:light tod) :arena 0.45 :space 0.8 :mothership 0.55 0.15)
                              world (here)
                              _ (when-let [levels (:levels world)]
                                  (swap! flips not)
                                  (flow-ooze! (:tiles world) levels @flips))
                              _ (step-enemies! state (:tiles world) (:surface world) light dt)
                              _ (step-boss! state (:tiles world) dt)
-                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
+                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
                              _ (set-quest! (:quest @state))
                              _ (when (and (= :slime (:realm @state)) (:gate-open? @state)
                                           (touching? player (assoc (:gate world) :w gate-w :h gate-h)))
                                  (swap! state enter-arena))
                              _ (set-boss-hp! (get-in @state [:boss :hp]))
+                             _ (set-boss-droid! (= :droid (get-in @state [:boss :kind])))
+                             _ (set-boss-shield! (get-in @state [:boss :shield] 0))
                              _ (open-chests! state)
                              near-shop (by-shop? @state)
                              ;; walking away from the shop closes its panel
@@ -5494,9 +6222,12 @@
                          (doseq [[ox oy] (if space? (space-offsets) [[0 0]])
                                  :let [cam-x (- cam-x ox) cam-y (- cam-y oy)]]
                            (draw-tiles ctx (:tiles world) (:surface world) vw vh cam-x cam-y)
+                           (when (= :mothership (:realm @state))
+                             (draw-hall ctx t vw cam-x cam-y))
                            (when space?
                              (draw-stars ctx (:stars @state) t cam-x cam-y)
-                             (draw-aliens ctx (:aliens @state) t cam-x cam-y))
+                             (draw-aliens ctx (:aliens @state) t cam-x cam-y)
+                             (when-let [m (:mothership @state)] (draw-mothership ctx m t cam-x cam-y)))
                            (when (home?) (draw-shop ctx shop vw cam-x cam-y near-shop))
                            (draw-chests ctx chests vw vh cam-x cam-y)
                            (draw-gate ctx (:gate world) (and (= :slime (:realm @state)) (:gate-open? @state))
@@ -5505,6 +6236,9 @@
                            (draw-target ctx (:tiles world) player cam-x cam-y)
                            (draw-enemies ctx enemies t vw vh cam-x cam-y)
                            (when-let [boss (:boss @state)] (draw-boss ctx boss t cam-x cam-y))
+                           (when (= :mothership (:realm @state))
+                             (draw-lasers ctx (:lasers @state) cam-x cam-y)
+                             (when-let [b (:blast @state)] (draw-blast ctx b vw vh cam-x cam-y)))
                            (when (home?)
                              (when-let [ship (:ship @state)] (draw-ship ctx ship t cam-x cam-y))
                              (draw-drones ctx (:drones @state) t cam-x cam-y)
@@ -5534,7 +6268,8 @@
                          (draw-night ctx vw vh
                                      (- (+ (:x player) (/ player-w 2)) cam-x)
                                      (- (+ (:y player) (/ player-h 2)) cam-y)
-                                     light)
+                                     ;; the mothership hall is lit by its own glowing lights
+                                     (if (= :mothership (:realm @state)) 0.85 light))
                          (doseq [[ox oy] (if space? (space-offsets) [[0 0]])]
                            (draw-flames ctx (:tiles world) vw vh (- cam-x ox) (- cam-y oy) t light))
                          (cond
@@ -5542,7 +6277,7 @@
                            space? (draw-space-sky ctx vw vh cam-x cam-y)
                            :else
                            (do (set! (.-globalCompositeOperation ctx) "destination-over")
-                               (set! (.-fillStyle ctx) "#0b120e")
+                               (set! (.-fillStyle ctx) (if (= :mothership (:realm @state)) "#2a2350" "#0b120e"))
                                (.fillRect ctx 0 0 vw vh)
                                (set! (.-globalCompositeOperation ctx) "source-over")))
                          (draw-eyes ctx enemies light cam-x cam-y)
@@ -5599,7 +6334,7 @@
            ($ :div {:class "absolute top-20 right-4 select-none"}
               ($ mini-map {:state-ref state-ref}))))
        (when boss-hp
-         ($ boss-bar {:hp boss-hp}))
+         ($ boss-bar {:hp boss-hp :droid? boss-droid? :shield boss-shield}))
        (when touch?
          ($ :<>
             ($ touch-pad {:state-ref state-ref})
