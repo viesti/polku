@@ -27,8 +27,22 @@
    ;; 32 bars at 85 BPM from Sonic Pi: choir, wobble bass, pickaxe pings, an 8-bit lead,
    ;; bubbling lava and random lava showers
    :hotland {:file "hotland-loop" :loop-end (/ 4336941 48000) :fade 3}
-   ;; the boss track pitched down with heavy bass, warm distortion and a slow wobble for Lava Lake
-   :lava-lake {:file "lava-lake-loop" :loop-end (/ 719360 48000) :fade 1}})
+   ;; Lava Lake's fight from Sonic Pi, 8 bars at 127.5 BPM: the normal loop, the one
+   ;; for the lava flood (half-time beat, drone and glugging) and the one for the
+   ;; two balls (doubled hats and a second lead voice); they switch on the beat
+   :lava-lake-normal {:file "lava-lake-normal-loop" :loop-end (/ 722824 48000) :sync :lava
+                      :fade 1 :beat-fade 0.3 :sprite :lava-lake}
+   :lava-lake-flood {:file "lava-lake-flood-loop" :loop-end (/ 722824 48000) :sync :lava
+                     :fade 1 :beat-fade 0.3 :sprite :lava-lake}
+   :lava-lake-twins {:file "lava-lake-twins-loop" :loop-end (/ 722824 48000) :sync :lava
+                     :fade 1 :beat-fade 0.3 :sprite :lava-lake}})
+
+;; short sounds cut from one file; each clip is [start length] in seconds
+(def ^:private sprites
+  {:lava-lake {:file "lava-lake-moves"
+               :clips {:hop [0 1.005] :crouch [1.255 1.205] :jump [2.71 1.505]
+                       :slam [4.465 5.505] :tremble [10.22 2.005] :melt [12.475 4.905]
+                       :reform [17.63 3.005] :split [20.885 3.505] :one-down [24.64 2.505]}}})
 
 (def ^:private volume 0.6)
 (def ^:private stop-fade 2)
@@ -43,7 +57,7 @@
 
 (defn- load [ctx id]
   (or (get-in @player [:buffers id])
-      (let [url (str base (:file (tracks id)) "." (ext))
+      (let [url (str base (:file (or (tracks id) (sprites id))) "." (ext))
             p (-> (js/fetch url)
                   (.then (fn [^js r]
                            (if (.-ok r)
@@ -98,6 +112,8 @@
           (doseq [[id t] tracks
                   :when (and (:sync t) (= (:sync t) (:sync (tracks target))))]
             (load ctx id))
+          ;; and the track's short sounds, so they play on time
+          (when-let [s (:sprite (tracks target))] (load ctx s))
           (.then (load ctx target)
                  (fn [buffer]
                    (swap! player #(cond-> % (= target (:loading %)) (dissoc :loading)))
@@ -113,6 +129,19 @@
   (when (not= id (:wanted @player))
     (swap! player assoc :wanted id)
     (sync!)))
+
+(defn sfx!
+  "Plays one short sound of a sprite over the music, unless the music is off."
+  [sprite clip]
+  (let [{:keys [^js ctx muted?]} @player]
+    (when-let [[offset length] (get-in sprites [sprite :clips clip])]
+      (when (and ctx (not muted?) (= "running" (.-state ctx)))
+        (.then (load ctx sprite)
+               (fn [buffer]
+                 (let [src (.createBufferSource ctx)]
+                   (set! (.-buffer src) buffer)
+                   (.connect src (:master @player))
+                   (.start src (.-currentTime ctx) offset length))))))))
 
 (defn- unlock! []
   (let [{:keys [^js ctx]} @player]

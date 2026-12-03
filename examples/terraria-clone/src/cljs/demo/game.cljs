@@ -3027,6 +3027,43 @@
                                     :x (+ x (/ w 2)) :y (- y 32) :life 200}))))
               :loot))))))
 
+(defn- lava-music
+  "The Lava Lake track that fits the fight: the flooded one while a ball lies melted
+  over the floor, the doubled one while two balls are left, otherwise the normal one."
+  [{:keys [balls]}]
+  (cond (some #(= :melted (:mode %)) balls) :lava-lake-flood
+        (= 2 (count balls)) :lava-lake-twins
+        :else :lava-lake-normal))
+
+(defn- lava-move [b a]
+  (cond
+    (and (not= :crouch (:mode b)) (= :crouch (:mode a))) :crouch
+    (and (= :crouch (:mode b)) (not= :crouch (:mode a))) :jump
+    (and (:big? b) (not (:big? a))) :slam
+    (and (not= :tremble (:mode b)) (= :tremble (:mode a))) :tremble
+    (and (= :tremble (:mode b)) (= :melted (:mode a))) :melt
+    (and (= :melted (:mode b)) (= :roll (:mode a))) :reform
+    (and (= :roll (:mode a)) (:ground? b) (not (:ground? a)) (neg? (:vy a)) (not (:big? a))) :hop))
+
+(defonce ^:private lava-seen (atom nil))
+
+(defn- lava-sounds!
+  "Plays the sound of each move Lava Lake made since the last frame, found by comparing
+  its balls then and now."
+  [st]
+  (let [before @lava-seen
+        after (when (= :lava-arena (:realm st)) (:boss st))]
+    (reset! lava-seen after)
+    (when (and (= :lava (:kind before)) (= :lava (:kind after)))
+      (let [bs (:balls before) as (:balls after)]
+        (cond
+          (< (count bs) (count as)) (music/sfx! :lava-lake :split)
+          (> (count bs) (count as)) (music/sfx! :lava-lake :one-down)
+          :else (doseq [[b a] (map vector bs as)
+                        :let [move (lava-move b a)]
+                        :when move]
+                  (music/sfx! :lava-lake move)))))))
+
 (defn- step-boss!
   "Moves the Lord of Goo or the Droid of Goo, adds the minions it throws to the slimes and hurts the player
   on contact. The Droid of Goo also fires its lasers."
@@ -7095,6 +7132,7 @@
                              clock (+ t (:clock-offset @state 0))
                              _ (swap! state assoc :clock clock)
                              tod (time-of-day clock)
+                             _ (lava-sounds! @state)
                              _ (music/want! (case (:realm @state)
                                               (:overworld :mountains) (if (:day? tod) :overworld-day :overworld-night)
                                               :slime :slime-hollow
@@ -7110,7 +7148,7 @@
                                                             :deploy :droid-throw
                                                             :droid-ground)
                                               :hotland :hotland
-                                              :lava-arena (if (get-in @state [:boss]) :lava-lake :hotland)
+                                              :lava-arena (if-let [boss (:boss @state)] (lava-music boss) :hotland)
                                               nil))
                              _ (swing! state (:tiles (here)) dt)
                              ;; the Slime Dimension stays as dark as night; the arena is dimly lit, and
