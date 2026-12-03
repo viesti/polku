@@ -24,8 +24,9 @@
    :droid-throw {:file "droid-throw-loop" :loop-end (/ 719360 48000) :sync :droid
                  :fade 0.5 :beat-fade 0.3}
    :asteroid-drift {:file "asteroid-drift-loop" :loop-end (/ 1917184 48000) :fade 3}
-   ;; the Slime Dimension's track played lower and warmer over bubbling lava and eruptions
-   :hotland {:file "hotland-loop" :loop-end (/ 3197040 48000) :fade 3}
+   ;; 32 bars at 85 BPM from Sonic Pi: choir, wobble bass, pickaxe pings, an 8-bit lead,
+   ;; bubbling lava and random lava showers
+   :hotland {:file "hotland-loop" :loop-end (/ 4336941 48000) :fade 3}
    ;; the boss track pitched down with heavy bass, warm distortion and a slow wobble for Lava Lake
    :lava-lake {:file "lava-lake-loop" :loop-end (/ 719360 48000) :fade 1}})
 
