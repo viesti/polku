@@ -25,7 +25,9 @@
                  :fade 0.5 :beat-fade 0.3}
    :asteroid-drift {:file "asteroid-drift-loop" :loop-end (/ 1917184 48000) :fade 3}
    ;; the Slime Dimension's track played lower and warmer over bubbling lava and eruptions
-   :hotland {:file "hotland-loop" :loop-end (/ 3197040 48000) :fade 3}})
+   :hotland {:file "hotland-loop" :loop-end (/ 3197040 48000) :fade 3}
+   ;; the boss track pitched down with heavy bass, warm distortion and a slow wobble for Lava Lake
+   :lava-lake {:file "lava-lake-loop" :loop-end (/ 719360 48000) :fade 1}})
 
 (def ^:private volume 0.6)
 (def ^:private stop-fade 2)

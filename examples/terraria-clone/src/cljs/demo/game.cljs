@@ -503,6 +503,30 @@
       {:tiles tiles :surface surface :chests chests :vents vents
        :portal {:x (- (* T mid) 48) :y (- (* T home) portal-h) :back-x (* T mid)}})))
 
+;; the arena of Lava Lake, the boss the rising lava of Hotland carries the player to
+(def lava-x0 200)
+(def lava-x1 280)
+(def lava-top 44)
+(def lava-floor 62)
+
+(defn generate-lava-arena
+  "Builds Lava Lake's arena: a hall of basalt with an ash floor, two pits of lava in
+  the floor and three ledges of ash to jump on. The pits are narrower than the boss, so it
+  rolls over them."
+  []
+  (let [tiles (.fill (js/Uint8Array. (* W H)) basalt)
+        ;; the surface lies below the world, so the open hall shows its own dark red back wall
+        surface (.fill (js/Int32Array. W) H)]
+    (doseq [x (range lava-x0 lava-x1) y (range lava-top lava-floor)]
+      (aset tiles (idx x y) air))
+    (doseq [x (range lava-x0 lava-x1)]
+      (aset tiles (idx x lava-floor) ash))
+    (doseq [[x0 x1] [[225 228] [252 255]] x (range x0 x1) y [lava-floor (inc lava-floor)]]
+      (aset tiles (idx x y) lava))
+    (doseq [[x0 x1 y] [[210 218 56] [262 270 56] [236 244 52]] x (range x0 x1)]
+      (aset tiles (idx x y) ash))
+    {:tiles tiles :surface surface :chests []}))
+
 ;; outer space is a block of tiles in the middle of the world array that wraps around
 ;; at its edges, with empty margins so nothing collides at the array's own edges
 (def space-x0 40)
@@ -1475,6 +1499,131 @@
         (set! (.-fillStyle ctx) g)
         (.fillRect ctx 0 (max 0 top) vw (- (min vh bot) (max 0 top)))))))
 
+(defn- draw-lava-rise
+  "Draws the lava rising up from the lava sea of Hotland to height `level`: it fills
+  every open tile below that height, with a bright wavy top."
+  [^js ctx tiles level vw vh cam-x cam-y clock]
+  (let [x0 (max 0 (js/Math.floor (/ cam-x T)))
+        x1 (min (dec W) (js/Math.floor (/ (+ cam-x vw) T)))
+        top-row (js/Math.floor (/ level T))
+        y0 (max top-row (js/Math.floor (/ cam-y T)))
+        y1 (min (dec H) (js/Math.floor (/ (+ cam-y vh) T)))]
+    (when (<= y0 y1)
+      (loop [ty y0]
+        (when (<= ty y1)
+          (loop [tx x0]
+            (when (<= tx x1)
+              (let [t (aget tiles (idx tx ty))]
+                (when-not (solid? t)
+                  (let [sx (js/Math.round (- (* tx T) cam-x))
+                        top? (= ty top-row)
+                        wy (if top? (+ level (* 1.5 (js/Math.sin (+ (/ clock 260) (* 0.8 tx))))) (* ty T))
+                        sy (js/Math.round (- wy cam-y))
+                        bot (js/Math.round (- (* (inc ty) T) cam-y))]
+                    (when (< sy bot)
+                      (set! (.-fillStyle ctx) (if (even? (+ tx ty)) "#f0641e" "#e85a18"))
+                      (.fillRect ctx sx sy T (- bot sy))
+                      (when top?
+                        (set! (.-fillStyle ctx) "#fff0a0")
+                        (.fillRect ctx sx sy T 2)
+                        (set! (.-fillStyle ctx) "#ffb347")
+                        (.fillRect ctx sx (+ sy 2) T 2))))))
+              (recur (inc tx))))
+          (recur (inc ty)))))))
+
+(defn- draw-lava-warning
+  "Shows a pulsing warning at the top of the screen while the lava of Hotland rises."
+  [^js ctx vw clock]
+  (let [text "⚠ The lava is rising! ⚠"]
+    (set! (.-font ctx) "bold 22px system-ui, sans-serif")
+    (set! (.-textAlign ctx) "center")
+    (set! (.-lineWidth ctx) 4)
+    (set! (.-strokeStyle ctx) "rgba(40,0,0,0.85)")
+    (set! (.-globalAlpha ctx) (+ 0.65 (* 0.35 (js/Math.sin (/ clock 180)))))
+    (.strokeText ctx text (/ vw 2) 110)
+    (set! (.-fillStyle ctx) "#ff9a2e")
+    (.fillText ctx text (/ vw 2) 110)
+    (set! (.-globalAlpha ctx) 1)))
+
+;; how long Lava Lake crouches before a big jump
+(def crouch-frames 45)
+;; and how long it trembles before melting
+(def tremble-frames 90)
+
+(defn- draw-lava-boss
+  "Draws Lava Lake: a round boulder of dark rock with glowing cracks that turn as it
+  rolls, a hot glow around it and two fierce eyes that look the way it goes."
+  [^js ctx {:keys [x y w spin flash vx mode] :as boss} t cam-x cam-y]
+  (let [r (/ w 2)
+        ;; while crouching for a big jump it trembles and glows ever brighter
+        ;; and before melting it shakes harder still
+        k (case mode
+            :crouch (min 1 (/ (:t boss) crouch-frames))
+            :tremble (min 1 (/ (:t boss) (* 0.6 tremble-frames)))
+            0)
+        cx (+ (- (+ x (/ w 2)) cam-x) (* (if (= :tremble mode) 5 2) k (js/Math.sin (/ t 18))))
+        cy (+ (- (+ y r) cam-y) (* 3 k))
+        pulse (+ 0.8 (* 0.2 (js/Math.sin (/ t 150))) (* 0.8 k))
+        scale (device-scale ctx)
+        gr (* 1.8 r)]
+    (set! (.-globalCompositeOperation ctx) "lighter")
+    (set! (.-globalAlpha ctx) (min 1 (* 0.45 pulse)))
+    (.drawImage ctx (glow-sprite scale gr "rgba(255,110,30,1)" "rgba(255,110,30,0)")
+                (- cx gr) (- cy gr) (* 2 gr) (* 2 gr))
+    (set! (.-globalAlpha ctx) 1)
+    (set! (.-globalCompositeOperation ctx) "source-over")
+    (disc ctx (if (pos? flash) "#ffffff" "#3b2622") cx cy r)
+    (when-not (pos? flash)
+      ;; darker lower half and a lighter rim on top
+      (.save ctx)
+      (.beginPath ctx)
+      (.arc ctx cx cy r 0 (* 2 js/Math.PI))
+      (.clip ctx)
+      (set! (.-fillStyle ctx) "rgba(0,0,0,0.25)")
+      (.fillRect ctx (- cx r) (+ cy (* 0.3 r)) (* 2 r) r)
+      (set! (.-fillStyle ctx) "rgba(255,255,255,0.08)")
+      (.fillRect ctx (- cx r) (- cy r) (* 2 r) (* 0.35 r))
+      ;; the cracks, turning with the boulder
+      (.translate ctx cx cy)
+      (.rotate ctx (or spin 0))
+      (set! (.-lineCap ctx) "round")
+      (set! (.-lineJoin ctx) "round")
+      (doseq [[width color] [[7 (str "rgba(255,90,20," (* 0.7 pulse) ")")] [3.5 "#ffb347"] [1.5 "#fff0a0"]]]
+        (set! (.-lineWidth ctx) width)
+        (set! (.-strokeStyle ctx) color)
+        (.beginPath ctx)
+        (doseq [[a k] [[0.2 0] [1.6 1] [3.0 2] [4.3 3] [5.5 4]]]
+          (let [c (js/Math.cos a) sn (js/Math.sin a)
+                px (fn [d off] (+ (* c d) (* (- sn) off)))
+                py (fn [d off] (+ (* sn d) (* c off)))
+                w1 (if (even? k) 5 -5)]
+            (.moveTo ctx (px 6 0) (py 6 0))
+            (.lineTo ctx (px 16 w1) (py 16 w1))
+            (.lineTo ctx (px 27 (- w1)) (py 27 (- w1)))
+            (.lineTo ctx (px 42 (* 0.5 w1)) (py 42 (* 0.5 w1)))
+            ;; a short branch off each crack
+            (.moveTo ctx (px 16 w1) (py 16 w1))
+            (.lineTo ctx (px 22 (* 3 w1)) (py 22 (* 3 w1)))))
+        (.stroke ctx))
+      (disc ctx "#ffb347" 0 0 5)
+      (.restore ctx)
+      (when (pos? k)
+        (disc ctx (str "rgba(255,190,80," (* 0.35 k) ")") cx cy r))
+      ;; the eyes stay upright and look the way it rolls
+      (let [look (max -6 (min 6 (* 2 (or vx 0))))
+            ey (- cy 10)]
+        (doseq [ex [(- cx 14) (+ cx 14)]]
+          (disc ctx "#1a0805" (+ ex look) ey 8)
+          (disc ctx "#ffe680" (+ ex look (* 0.4 look)) ey 4))
+        (set! (.-strokeStyle ctx) "#1a0805")
+        (set! (.-lineWidth ctx) 4)
+        (.beginPath ctx)
+        (.moveTo ctx (+ cx -24 look) (- ey 14))
+        (.lineTo ctx (+ cx -6 look) (- ey 8))
+        (.moveTo ctx (+ cx 24 look) (- ey 14))
+        (.lineTo ctx (+ cx 6 look) (- ey 8))
+        (.stroke ctx)))))
+
 (defn- draw-spacesuit
   "Draws the player in a white spacesuit with an oxygen tank on the back and a round
   glass helmet that shows the face."
@@ -1798,6 +1947,8 @@
   [tiles ^js surface tx ty anywhere?]
   (and (< 1 tx (- W 2))
        (or anywhere? (> ty (+ (aget surface tx) 6)))
+       ;; nothing comes on the basalt pillars or the floor of Hotland's lava sea
+       (or (not anywhere?) (< ty (- H lava-sea 2)))
        (every? #(= air (tile-at tiles % ty)) [tx (inc tx)])
        (every? #(= air (tile-at tiles % (dec ty))) [tx (inc tx)])
        (every? #(solid? (tile-at tiles % (inc ty))) [tx (inc tx)])))
@@ -2006,7 +2157,7 @@
         (merge there)
         (update-in [:today :visited] (fnil conj #{}) to)
         (assoc :realm to :particles [] :popups [] :rockets [] :spawn-in 0)
-        (dissoc :lasers :blast :magma-trail))))
+        (dissoc :lasers :blast :magma-trail :lava-rise))))
 
 (defn- ground-y
   "Returns the y at which a player standing over tile columns `x0` to `x1` lands on
@@ -2047,7 +2198,7 @@
         (some-> (get-in st [:worlds :mountains :tiles]) (sow-hay! true 5))
         (assoc st :hay-sown? true))))
 
-(declare leave-arena leave-mothership)
+(declare leave-arena leave-mothership leave-lava-arena)
 
 (defn- teleport
   "Moves the player through the portal of the current realm to the other realm, next
@@ -2056,6 +2207,7 @@
   [{:keys [realm] :as st}]
   (case realm
     :arena (leave-arena st)
+    :lava-arena (leave-lava-arena st)
     (:mothership :hotland) (leave-mothership st)
     (let [to (if (= realm :slime) :overworld :slime)
           st (switch-realm st to)
@@ -2519,6 +2671,107 @@
                landed? (assoc :squash 1))
              []]))))))
 
+;; Lava Lake, the boss of Hotland: a big round boulder of rock with magma glowing
+;; through its cracks, which rolls at the player and leaps at them now and then
+(def lava-boss-r 36)
+(def lava-boss-max-hp 50)
+(def lava-boss-reward 150)
+(def lava-roll-max 3.4)
+
+;; it hops about once a second, and after `big-in` hops it crouches for `crouch-frames`
+;; and makes a big jump that splashes lava `splash-tiles` to either side where it lands
+(def big-jump-v -13)
+(def splash-tiles 4)
+
+(defn- next-lava-hop [] (+ 50 (* 40 (js/Math.random))))
+(defn- next-big-jump [] (+ 4 (rand-int 2)))
+
+;; about every `melt-every` frames one ball trembles for `tremble-frames`, then melts
+;; into a flood of lava `flood-depth` deep over the arena floor for `melt-frames`
+(def melt-every 900)
+(def melt-frames 300)
+(def flood-depth (* 2 T))
+;; at `split-hp` health left Lava Lake splits into two smaller balls of `twin-hp` each
+(def split-hp 25)
+(def twin-r 26)
+(def twin-hp 25)
+
+(defn- lava-ball
+  "Returns one ball of Lava Lake of radius `r` with its left side at `x`, resting on
+  the floor at `floor-y`."
+  [x floor-y r hp]
+  (let [d (* 2 r)]
+    {:x x :y (- floor-y d 0.01) :w d :h d :vx 0 :vy 0 :ground? true :hp hp :flash 0
+     :spin 0 :hop (next-lava-hop) :big-in (next-big-jump) :mode :roll}))
+
+(defn- new-lava-boss
+  "Returns Lava Lake: its health in all, the time to its next melt and its balls,
+  one big one at first."
+  []
+  {:kind :lava :hp lava-boss-max-hp :melt-in melt-every
+   :balls [(lava-ball (* T 262) (* T lava-floor) lava-boss-r lava-boss-max-hp)]})
+
+(defn- move-lava-boss
+  "Moves Lava Lake one frame. On the ground it rolls ever faster toward the player,
+  turning its cracks as it goes, and about once a second it hops at them. Every few
+  hops it crouches, glowing brighter, and makes a big jump aimed at where the player
+  stands; landing from it sets `:slam?`."
+  [tiles boss player dt]
+  (let [cx (+ (:x boss) (/ (:w boss) 2))
+        dx (- (+ (:x player) (/ player-w 2)) cx)
+        dir (if (neg? dx) -1 1)
+        b (-> boss (update :flash #(max 0 (- % dt))) (update :hop - dt))
+        b (cond
+            ;; crouching before a big jump: it stands still, then springs up
+            (= :crouch (:mode b))
+            (let [t (+ (:t b) dt)]
+              (if (< t crouch-frames)
+                (assoc b :t t :vx 0)
+                ;; a high jump takes about 2 * v / g frames, so aim the landing at the player
+                (let [flight (/ (* 2 (- big-jump-v)) gravity)]
+                  (assoc b :mode :roll :t 0 :big? true :vy big-jump-v
+                         :vx (max -7 (min 7 (/ dx flight))) :hop (next-lava-hop)
+                         :big-in (next-big-jump)))))
+
+            (and (:ground? b) (<= (:hop b) 0) (<= (:big-in b) 1))
+            (assoc b :mode :crouch :t 0 :vx 0)
+
+            (and (:ground? b) (<= (:hop b) 0))
+            (-> b
+                (assoc :vy (- -6.5 (* 2 (js/Math.random)))
+                       :vx (* dir (+ 2.5 (* 1.5 (js/Math.random))))
+                       :hop (next-lava-hop))
+                (update :big-in dec))
+
+            (:ground? b) (let [top (if (< (:w b) (* 2 lava-boss-r)) (* 1.3 lava-roll-max) lava-roll-max)]
+                           (assoc b :vx (max (- top) (min top (+ (:vx b) (* dir 0.09 dt))))))
+            :else b)
+        was-up? (not (:ground? b))
+        b (assoc b :vy (min max-fall (+ (:vy b) (* gravity dt))))
+        x0 (:x b)
+        b (as-> b b
+            (move-x tiles b (* (:vx b) dt))
+            (move-y tiles b (* (:vy b) dt)))
+        ;; a wall stops the roll
+        b (if (< (js/Math.abs (- (:x b) x0)) (* 0.2 (js/Math.abs (* (:vx b) dt)))) (assoc b :vx 0) b)
+        landed? (and was-up? (:ground? b))
+        slam? (and landed? (:big? b))]
+    [(cond-> (-> b
+                 (update :spin + (/ (- (:x b) x0) (/ (:w b) 2)))
+                 (assoc :landed? landed? :slam? slam?))
+       slam? (assoc :big? false :vx 0))
+     []]))
+
+(defn- lava-splash
+  "Returns the patches of lava a big landing of Lava Lake splashes onto the ground,
+  `splash-tiles` tiles to either side of it."
+  [{:keys [x y w h]}]
+  (let [floor-y (+ y h)]
+    (for [side [-1 1]
+          i (range splash-tiles)
+          :let [px (if (neg? side) (- x (* T (inc i))) (+ x w (* T i)))]]
+      {:x (+ px 1) :y (- floor-y 3) :w (- T 2) :h 4 :life trail-life})))
+
 ;; once its shield is broken, the Droid of Goo charges its eyes for `laser-charge`
 ;; frames every `laser-every` frames and then fires a laser bolt from each eye
 (def laser-every 130)
@@ -2606,12 +2859,182 @@
               (assoc st :lasers [])
               lasers))))
 
+;; how far the flood of a melted ball has spread, from 0 to 1, as it pours out over
+;; the floor, stays, and flows back into the ball
+(defn- flood-k [{:keys [mode t]}]
+  (if (= :melted mode)
+    (max 0 (min 1 (/ (- t 20) 40) (/ (- melt-frames 40 t) 50)))
+    0))
+
+(defn- flood-span
+  "Returns [x0 x1 depth] of the flood of lava from a melted ball, or nil."
+  [{:keys [x w] :as b}]
+  (let [k (flood-k b)]
+    (when (pos? k)
+      (let [cx (+ x (/ w 2))
+            reach (* k T (- lava-x1 lava-x0))]
+        [(max (* T lava-x0) (- cx reach)) (min (* T lava-x1) (+ cx reach))
+         (* flood-depth (min 1 (* 2 k)))]))))
+
+(defn- split-ball
+  "Splits the one big ball of Lava Lake into two smaller ones that jump apart."
+  [b]
+  (let [floor-y (+ (:y b) (:h b))
+        cx (+ (:x b) (/ (:w b) 2))]
+    (for [side [-1 1]]
+      (-> (lava-ball (- (+ cx (* side twin-r)) twin-r) floor-y twin-r twin-hp)
+          (assoc :vx (* side 4) :vy -7 :ground? false :flash 8 :hop (+ 40 (next-lava-hop)))))))
+
+(defn- step-lava-boss
+  "Moves the balls of Lava Lake one frame. Now and then one ball trembles and melts
+  into a flood of lava over the arena floor, which burns a player standing in it,
+  and then flows back into the ball. A ball hurts the player it touches, its big
+  landings splash lava, and at `split-hp` health the big ball splits in two."
+  [{:keys [boss player] :as st} tiles dt]
+  (let [balls (:balls boss)
+        busy? (some #(#{:tremble :melted} (:mode %)) balls)
+        melt-in (- (:melt-in boss) dt)
+        ready (filterv #(and (= :roll (:mode %)) (:ground? %)) balls)
+        pick (when (and (<= melt-in 0) (not busy?) (seq ready)) (rand-nth ready))
+        balls (mapv (fn [b]
+                      (let [b (cond-> (update b :flash #(max 0 (- % dt)))
+                                (identical? b pick) (assoc :mode :tremble :t 0 :vx 0))
+                            t (+ (:t b 0) dt)]
+                        (case (:mode b)
+                          :tremble (if (>= t tremble-frames)
+                                     (assoc b :mode :melted :t 0 :vx 0)
+                                     (assoc b :t t :vx 0))
+                          :melted (if (>= t melt-frames)
+                                    (assoc b :mode :roll :t 0 :hop (next-lava-hop))
+                                    (assoc b :t t))
+                          (first (move-lava-boss tiles b player dt)))))
+                    balls)
+        ;; the big ball splits once its health is down to `split-hp`
+        ;; only once: after that a single ball left is the last small one
+        split? (and (not (:split? boss)) (= 1 (count balls)) (<= (:hp (first balls)) split-hp)
+                    (not (#{:tremble :melted} (:mode (first balls)))))
+        balls (if split? (vec (split-ball (first balls))) balls)
+        hurt? (<= (:hurt player 0) 0)
+        pcx (+ (:x player) (/ player-w 2))
+        hitter (when hurt? (first (filter #(and (not= :melted (:mode %)) (touching? player %)) balls)))
+        burnt? (when (and hurt? (not hitter))
+                 (some (fn [b]
+                         (when-let [[x0 x1 depth] (flood-span b)]
+                           (and (< x0 pcx x1)
+                                (> (+ (:y player) player-h) (- (* T lava-floor) depth -2)))))
+                       balls))
+        slams (filter :slam? balls)
+        landed (filter :landed? balls)]
+    (cond-> (assoc st :boss (assoc boss
+                                   :balls (mapv #(dissoc % :landed? :slam?) balls)
+                                   :hp (reduce + (map :hp balls))
+                                   :split? (or (:split? boss) split?)
+                                   :melt-in (cond pick melt-every busy? melt-every :else melt-in)))
+      (seq landed)
+      (update :particles into (mapcat (fn [b] (map #(assoc % :x (+ (:x b) (* (:w b) (js/Math.random)))
+                                                         :y (+ (:y b) (:h b) -4))
+                                                  (puff b "#ff8a3a" 10)))
+                                      landed))
+      ;; a big landing shakes the ground and splashes lava to both sides
+      (seq slams)
+      (-> (update :magma-trail #(vec (take-last trail-max (into (or % []) (mapcat lava-splash slams)))))
+          (assoc :shake 24)
+          (update :particles into
+                  (for [b slams
+                        i (range 30)
+                        :let [side (if (even? i) -1 1)]]
+                    {:x (+ (:x b) (/ (:w b) 2) (* side (/ (:w b) 2))) :y (+ (:y b) (:h b) -4)
+                     :vx (* side (+ 1 (* 4 (js/Math.random)))) :vy (- -2 (* 4 (js/Math.random)))
+                     :life (+ 25 (* 25 (js/Math.random))) :color (if (zero? (mod i 3)) "#fff0a0" "#ff7a1a") :i i})))
+      pick
+      (update :popups conj {:text "Lava Lake trembles… get up high!"
+                            :x (+ (:x pick) (/ (:w pick) 2)) :y (- (:y pick) 16) :life 150})
+      split?
+      (-> (assoc :shake 16)
+          (update :particles into (mapcat #(puff % "#ffb347" 14) balls))
+          (update :popups conj {:text "Lava Lake splits in two!"
+                                :x (+ (:x (first balls)) (:w (first balls))) :y (- (:y (first balls)) 20)
+                                :life 180}))
+      hitter
+      (update :player assoc
+              :vx (if (< pcx (+ (:x hitter) (/ (:w hitter) 2))) -8 8) :vy -6 :hurt 60 :climbing? false
+              :hp (max 0 (- (:hp player max-hp) 3)))
+      burnt?
+      (-> (update :player assoc :vy -6 :hurt 50 :climbing? false
+                  :hp (max 0 (- (:hp player max-hp) trail-dmg)))
+          (update :popups conj {:text "Hot!" :x pcx :y (- (:y player) 10) :life 50})))))
+
+(defn- strike-lava-boss
+  "Hits the ball of Lava Lake in front of the pickaxe, unless it has melted. A ball
+  with no health left breaks, and breaking the last one beats Lava Lake. Returns nil
+  when the pickaxe reaches no ball, `:loot` when Lava Lake is beaten and `:hit`
+  otherwise."
+  [state]
+  (let [{:keys [player boss]} @state
+        [hx hy] (hand player)
+        [ax ay] (or (:aim-at player) [(+ hx (:facing player)) hy])
+        in-reach? (fn [{:keys [x y w h]}]
+                    (let [nx (max x (min hx (+ x w)))
+                          ny (max y (min hy (+ y h)))
+                          d (js/Math.hypot (- nx hx) (- ny hy))
+                          cx (- (+ x (/ w 2)) hx)
+                          cy (- (+ y (/ h 2)) hy)]
+                      (and (<= d (+ reach 8))
+                           (or (< d 20) (> (+ (* cx (- ax hx)) (* cy (- ay hy))) 0)))))
+        i (first (keep-indexed (fn [i b] (when (and (not= :melted (:mode b)) (in-reach? b)) i))
+                               (:balls boss)))]
+    (when i
+      (let [{:keys [x y w h] :as b} (get-in boss [:balls i])
+            hp (dec (:hp b))
+            left (if (pos? hp) (:balls boss) (into (subvec (:balls boss) 0 i) (subvec (:balls boss) (inc i))))
+            shards (fn [n]
+                     (mapcat (fn [k] (puff {:x (+ x (* k (/ w 5))) :y (+ y (* (mod k 3) (/ h 4)))}
+                                           (if (even? k) "#ff8a3a" "#ffd54a") n))
+                             (range 6)))]
+        (cond
+          (pos? hp)
+          (do (swap! state #(-> %
+                                (update-in [:boss :balls i] assoc :hp hp :flash 8
+                                           :vx (if (< (+ x (/ w 2)) hx) -2 2))
+                                (update-in [:boss :hp] dec)
+                                (update :particles into (puff (assoc b :y (+ y (/ h 3))) "#ff8a3a" 5))))
+              :hit)
+
+          (seq left)
+          (do (swap! state #(-> %
+                                (assoc-in [:boss :balls] left)
+                                (update-in [:boss :hp] dec)
+                                (update :particles into (shards 6))
+                                (update :popups conj {:text "One ball down, one to go!"
+                                                      :x (+ x (/ w 2)) :y (- y 10) :life 150})))
+              :hit)
+
+          :else
+          (do (swap! state
+                     (fn [st]
+                       (-> st
+                           (dissoc :boss)
+                           (assoc :lava-beaten? true)
+                           (tally :lava-lake 1)
+                           (assoc :portal {:x (- (* T 240) (/ portal-w 2))
+                                           :y (- (* T lava-floor) portal-h)})
+                           (add-coins lava-boss-reward)
+                           (update :particles into (shards 10))
+                           (update :popups conj
+                                   {:text (str "Lava Lake defeated! +" lava-boss-reward) :icon :coin
+                                    :x (+ x (/ w 2)) :y (- y 10) :life 200}
+                                   {:text "A portal back to Hotland opened in the middle of the arena"
+                                    :x (+ x (/ w 2)) :y (- y 32) :life 200}))))
+              :loot))))))
+
 (defn- step-boss!
   "Moves the Lord of Goo or the Droid of Goo, adds the minions it throws to the slimes and hurts the player
   on contact. The Droid of Goo also fires its lasers."
   [state tiles dt]
   (when (or (:lasers @state) (:blast @state))
     (swap! state step-lasers tiles dt))
+  (if (= :lava (get-in @state [:boss :kind]))
+    (swap! state step-lava-boss tiles dt)
   (when (:boss @state)
     (swap! state fire-lasers dt)
     (swap! state
@@ -2632,7 +3055,7 @@
                  (update :particles into (mapcat #(puff % (if droid? "#ffd54a" "#8fe86b") 6) thrown))
                  hit? (update :player assoc
                               :vx (* 8 (- dir)) :vy -6 :hurt 60 :climbing? false
-                              :hp (max 0 (- (:hp player max-hp) (:dmg b))))))))))
+                              :hp (max 0 (- (:hp player max-hp) (:dmg b)))))))))))
 
 (defn- strike-boss
   "Hits the Lord of Goo or the Droid of Goo when it is in front of the pickaxe and
@@ -2640,6 +3063,8 @@
   and `:hit` otherwise."
   [state]
   (let [{:keys [player boss]} @state]
+    (if (= :lava (:kind boss))
+      (strike-lava-boss state)
     (when boss
       (let [{:keys [w h]} boss
             droid? (= :droid (:kind boss))
@@ -2719,7 +3144,7 @@
                                                 "A door back to space opened in the middle of the hall"
                                                 "A portal back opened in the middle of the arena")
                                         :x (+ x (/ w 2)) :y (- y 32) :life 200}))))
-                  :loot))))))))
+                  :loot)))))))))
 
 (def drone-w 28)
 (def drone-h 14)
@@ -3145,9 +3570,9 @@
   "Burns a player in Hotland who touches lava or the fire of a vent: one hit point and
   a jump up out of the lava, or a throw away from the fire."
   [{:keys [realm player clock] :as st}]
-  (if (or (not= realm :hotland) (pos? (:hurt player 0)))
+  (if (or (not (#{:hotland :lava-arena} realm)) (pos? (:hurt player 0)))
     st
-    (let [{:keys [tiles vents]} (get-in st [:worlds :hotland])
+    (let [{:keys [tiles vents]} (get-in st [:worlds realm])
           {:keys [x y]} player
           lava-at? (fn [wx wy] (= lava (tile-at tiles (js/Math.floor (/ wx T)) (js/Math.floor (/ wy T)))))
           in-lava? (or (lava-at? (+ x 3) (+ y player-h -2))
@@ -3174,6 +3599,76 @@
                        :life (+ 20 (* 20 (js/Math.random))) :color (if (even? i) "#ff7a1a" "#ffd54a") :i i}))
             (update :popups conj {:text "Hot!" :x (+ x (/ player-w 2)) :y (- y 10) :life 50}))
         st))))
+
+(def lava-rise-speed 0.5)
+
+(defn- enter-lava-arena
+  "Carries the player on the risen lava into Lava Lake's arena, built afresh on each
+  visit, and wakes the boss."
+  [st]
+  (let [st (-> st
+               (assoc-in [:worlds :lava-arena] (generate-lava-arena))
+               (switch-realm :lava-arena))
+        px (* T (+ lava-x0 4))
+        py (- (* T lava-floor) player-h 0.5)]
+    (-> st
+        (assoc :portal nil :enemies [] :boss (new-lava-boss))
+        (update :player assoc :x px :y py :vx 0 :vy 0 :climbing? false :facing 1 :hurt 60
+                :swing swing-frames)
+        (update :popups conj {:text "The lava swallows you… Lava Lake awakens!"
+                              :x (+ px 140) :y (- py 30) :life 200}))))
+
+(defn- leave-lava-arena
+  "Takes the player from Lava Lake's arena back to Hotland, by the portal to space.
+  Leaving Hotland lets its lava sink back down."
+  [st]
+  (let [st (cond-> st
+             (not (get-in st [:worlds :hotland])) (assoc-in [:worlds :hotland] (generate-hotland)))
+        st (-> st (switch-realm :hotland) (dissoc :boss))
+        {:keys [y back-x]} (:portal st)
+        py (- (+ y portal-h) player-h 0.5)]
+    (-> st
+        (update :player assoc :x back-x :y py :vx 0 :vy 0 :climbing? false :swing swing-frames)
+        (update :popups conj {:text "Back in Hotland. The lava has sunk back down"
+                              :x (+ back-x (/ player-w 2)) :y (- py 30) :life 200}))))
+
+(defn- step-lava-rise
+  "Starts the lava of Hotland rising when a magma slime falls into the lava sea at the
+  bottom of the world, raises it while the player is in Hotland, and carries the player
+  to Lava Lake's arena when it reaches their feet. The rising lava does not burn. Once
+  Lava Lake is beaten, the lava stays down and the slime just melts away."
+  [{:keys [realm player enemies lava-rise] :as st} dt]
+  (cond
+    (not= realm :hotland) st
+
+    lava-rise
+    (let [y (max 0 (- lava-rise (* lava-rise-speed dt)))]
+      (if (<= y (+ (:y player) player-h -6))
+        (enter-lava-arena st)
+        (assoc st :lava-rise y)))
+
+    :else
+    (let [tiles (get-in st [:worlds :hotland :tiles])
+          sea-y (* T (- H lava-sea))
+          sunk (first (filter (fn [{:keys [x y magma?]}]
+                                (let [cx (+ x (/ slime-w 2)) cy (+ y (/ slime-h 2))]
+                                  (and magma? (>= cy sea-y)
+                                       (= lava (tile-at tiles (js/Math.floor (/ cx T)) (js/Math.floor (/ cy T)))))))
+                              enemies))]
+      (cond
+        (not sunk) st
+        ;; once Lava Lake is beaten, a slime falling in just melts away
+        (:lava-beaten? st)
+        (-> st
+            (update :enemies #(filterv (fn [e] (not (identical? e sunk))) %))
+            (update :particles into (puff sunk "#ffb347" 10)))
+        :else
+        (-> st
+            (assoc :lava-rise sea-y)
+            (update :enemies #(filterv (fn [e] (not (identical? e sunk))) %))
+            (update :particles into (puff sunk "#ffb347" 16))
+            (update :popups conj {:text "A magma slime fell into the lava sea… the lava is rising!"
+                                  :x (+ (:x player) (/ player-w 2)) :y (- (:y player) 30) :life 220}))))))
 
 (defn- draw-mothership
   "Draws the alien mothership as a wide silver saucer with a glowing green dome and
@@ -4406,8 +4901,39 @@
 
 (declare draw-goo)
 
+(defn- draw-lava-lake
+  "Draws the balls of Lava Lake. A melted ball shrinks into the flood of lava it
+  pours over the arena floor and grows back out of it as the flood flows back."
+  [^js ctx {:keys [balls]} t cam-x cam-y]
+  (doseq [b balls]
+    (when-let [[x0 x1 depth] (flood-span b)]
+      (let [floor-y (- (* T lava-floor) cam-y)
+            sx0 (js/Math.round (- x0 cam-x))
+            sx1 (js/Math.round (- x1 cam-x))]
+        (set! (.-fillStyle ctx) "#f0641e")
+        (.beginPath ctx)
+        (.moveTo ctx sx0 floor-y)
+        (doseq [sx (range sx0 (+ sx1 4) 4)
+                :let [sx (min sx sx1)]]
+          (.lineTo ctx sx (- floor-y depth (* 2 (js/Math.sin (+ (/ t 200) (/ sx 14)))))))
+        (.lineTo ctx sx1 floor-y)
+        (.closePath ctx)
+        (.fill ctx)
+        (set! (.-fillStyle ctx) "rgba(255,240,160,0.9)")
+        (doseq [sx (range sx0 sx1 16)]
+          (.fillRect ctx sx (- floor-y depth (* 2 (js/Math.sin (+ (/ t 200) (/ sx 14))))) 8 2))))
+    (let [{:keys [mode t w h x y]} b
+          s (if (= :melted mode)
+              (max 0 (min 1 (- 1 (/ t 30)) (/ (- t (- melt-frames 40)) 40)))
+              1)]
+      (when (> s 0.05)
+        (let [d (* w s)]
+          (draw-lava-boss ctx (assoc b :w d :h d :x (+ x (/ (- w d) 2)) :y (- (+ y h) d)) t cam-x cam-y))))))
+
 (defn- draw-boss [^js ctx {:keys [x y vy ground? flash] :as boss} t cam-x cam-y]
-  (if (= :droid (:kind boss))
+  (cond
+    (= :lava (:kind boss)) (draw-lava-lake ctx boss t cam-x cam-y)
+    (= :droid (:kind boss))
     (do (draw-droid ctx boss t cam-x cam-y)
         (draw-shield ctx boss t cam-x cam-y)
         ;; the eyes glow brighter and bigger while charging a laser shot
@@ -4418,7 +4944,7 @@
               (disc ctx (str "rgba(255,40,40," (* 0.35 k) ")") sx sy (+ 4 (* 10 k)))
               (disc ctx (str "rgba(255,120,120," (+ 0.4 (* 0.5 k)) ")") sx sy (+ 2 (* 4 k)))
               (disc ctx "rgba(255,235,235,0.95)" sx sy (+ 1 (* 2 k)))))))
-    (draw-goo ctx x y vy ground? flash t cam-x cam-y)))
+    :else (draw-goo ctx x y vy ground? flash t cam-x cam-y)))
 
 (defn- draw-goo [^js ctx x y vy ground? flash t cam-x cam-y]
   (let [sx (js/Math.round (- x cam-x))
@@ -4458,8 +4984,10 @@
       (set! (.-fillStyle ctx) "#e0453a")
       (.fillRect ctx (- cx 3) (- top 3) 6 6))))
 
-(defui boss-bar [{:keys [hp droid? shield]}]
-  (let [max-hp (if droid? droid-max-hp boss-max-hp)]
+(defui boss-bar [{:keys [hp kind shield]}]
+  (let [droid? (= :droid kind)
+        lava? (= :lava kind)
+        max-hp (case kind :droid droid-max-hp :lava lava-boss-max-hp boss-max-hp)]
     ($ :div {:class "absolute left-1/2 top-4 w-[28rem] max-w-[60vw] -translate-x-1/2 rounded-md bg-black/60 px-4 py-2 text-white shadow-lg select-none"}
        (when (pos? shield)
          ($ :<>
@@ -4471,12 +4999,12 @@
                         :style {:width (str (* 100 (/ shield droid-shield-max)) "%")}}))))
        ($ :div {:class "mb-1 flex items-center justify-between text-sm"}
           ($ :span {:class "flex items-center gap-1.5 font-bold tracking-wide"} ($ icons/icon {:id :crown :size 18})
-             (if droid? "Droid of Goo" "Lord of Goo"))
+             (case kind :droid "Droid of Goo" :lava "Lava Lake" "Lord of Goo"))
           ($ :span {:class "font-mono tabular-nums"} hp " / " max-hp))
        ($ :div {:class (str "h-4 w-full overflow-hidden rounded-sm border border-white/20 "
-                            (if droid? "bg-slate-900/80" "bg-green-950/80"))}
+                            (cond droid? "bg-slate-900/80" lava? "bg-red-950/80" :else "bg-green-950/80"))}
           ($ :div {:class (str "h-full transition-[width] duration-150 bg-gradient-to-r "
-                               (if droid? "from-red-400 to-slate-400" "from-lime-400 to-green-600"))
+                               (cond droid? "from-red-400 to-slate-400" lava? "from-yellow-300 to-orange-600" :else "from-lime-400 to-green-600"))
                    :style {:width (str (* 100 (/ hp max-hp)) "%")}})))))
 
 (def fluffy-r 9)
@@ -5461,6 +5989,7 @@
             ($ :li "Touch the gold stars to collect them and sell them at the shop")
             ($ :li "Once you have collected " mothership-stars " stars, an alien mothership flies over to you; hit it with the pickaxe to go aboard and fight the Droid of Goo for " droid-reward " coins. Its energy shield takes " droid-shield-max " hits before the droid itself can be hurt. Gravity in the ship is a little lighter than at home")
             ($ :li "Once the Droid of Goo is beaten, the mothership stays in space and flies you to Hotland: a hot world with lava lakes, a sea of lava at the bottom and vents that spout fire now and then. Lava and fire burn, and so does the trail of magma that magma slimes leave where they jump and land. The portal by the landing spot takes you back to space")
+            ($ :li "If a magma slime falls into Hotland's lava sea, the lava starts rising. When it reaches you, it carries you unharmed to the arena of Lava Lake, a huge boulder of magma that rolls and hops at you. Now and then it crouches, glowing brighter, and makes a big jump that splashes burning lava to both sides where it lands. When it trembles, get up on a ledge: it melts into a flood of lava over the whole floor and then forms again. At half health it splits into two smaller balls, and you must break both. Beat it for 150 coins and a portal back to Hotland. Once it is beaten, the lava never rises again")
             ($ :li "Once you have a star, the shop also sells things for stars: a Magic Mirror to stand on the ground (hit it with the pickaxe to take it back), Firework Rockets, a Map of Space, and an Alien Tamer that turns the nearest alien into a tame friend who follows you like a Fluffy")))
        (when (pos? hidden)
          ($ :p {:class "mt-3 text-xs italic text-white/60"} "More tips appear here as you discover new things.")))))
@@ -6391,7 +6920,7 @@
         [at-shop? set-at-shop!] (use-state false)
         [hp set-hp!] (use-state max-hp)
         [boss-hp set-boss-hp!] (use-state nil)
-        [boss-droid? set-boss-droid!] (use-state false)
+        [boss-kind set-boss-kind!] (use-state nil)
         [boss-shield set-boss-shield!] (use-state 0)
         [menu? set-menu!] (use-state false)
         [bag set-bag!] (use-state [])
@@ -6551,6 +7080,11 @@
                                      (- (+ (:y player) (/ player-h 2)) (/ vh 2))
                                      (-> (- (:y player) (* vh 0.42))
                                          (max 0) (min (- (* H T) vh))))
+                             ;; a big landing of Lava Lake shakes the view for a moment
+                             shake (:shake @state 0)
+                             _ (when (pos? shake) (swap! state update :shake #(max 0 (- % dt))))
+                             cam-x (+ cam-x (* 0.4 shake (- (js/Math.random) 0.5)))
+                             cam-y (+ cam-y (* 0.4 shake (- (js/Math.random) 0.5)))
                              _ (when-let [[mx my] (:mouse @state)]
                                  (swap! state update :player
                                         (fn [p]
@@ -6576,25 +7110,26 @@
                                                             :deploy :droid-throw
                                                             :droid-ground)
                                               :hotland :hotland
+                                              :lava-arena (if (get-in @state [:boss]) :lava-lake :hotland)
                                               nil))
                              _ (swing! state (:tiles (here)) dt)
                              ;; the Slime Dimension stays as dark as night; the arena is dimly lit, and
                              ;; space is bright enough that no slimes come out; the mothership hall is
                              ;; lit between the two, so neither slimes come out nor do minions vanish
-                             light (case (:realm @state) (:overworld :mountains) (:light tod) :arena 0.45 :space 0.8 :mothership 0.55 :hotland 0.75 0.15)
+                             light (case (:realm @state) (:overworld :mountains) (:light tod) :arena 0.45 :lava-arena 0.45 :space 0.8 :mothership 0.55 :hotland 0.75 0.15)
                              world (here)
                              _ (when-let [levels (:levels world)]
                                  (swap! flips not)
                                  (flow-ooze! (:tiles world) levels @flips))
                              _ (step-enemies! state (:tiles world) (:surface world) light dt)
                              _ (step-boss! state (:tiles world) dt)
-                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
+                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-lava-rise dt) (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
                              _ (set-quest! (:quest @state))
                              _ (when (and (= :slime (:realm @state)) (:gate-open? @state)
                                           (touching? player (assoc (:gate world) :w gate-w :h gate-h)))
                                  (swap! state enter-arena))
                              _ (set-boss-hp! (get-in @state [:boss :hp]))
-                             _ (set-boss-droid! (= :droid (get-in @state [:boss :kind])))
+                             _ (set-boss-kind! (get-in @state [:boss :kind]))
                              _ (set-boss-shield! (get-in @state [:boss :shield] 0))
                              _ (open-chests! state)
                              near-shop (by-shop? @state)
@@ -6644,7 +7179,7 @@
                            (draw-tiles ctx (:tiles world) (:surface world) vw vh cam-x cam-y)
                            (when (= :mothership (:realm @state))
                              (draw-hall ctx t vw cam-x cam-y))
-                           (when (= :hotland (:realm @state))
+                           (when (#{:hotland :lava-arena} (:realm @state))
                              (draw-hotland ctx world vw vh cam-x cam-y clock))
                            (when space?
                              (draw-stars ctx (:stars @state) t cam-x cam-y)
@@ -6659,6 +7194,8 @@
                            (when-let [trail (seq (:magma-trail @state))]
                              (draw-magma-trail ctx trail cam-x cam-y))
                            (draw-enemies ctx enemies t vw vh cam-x cam-y)
+                           (when-let [ly (:lava-rise @state)]
+                             (draw-lava-rise ctx (:tiles world) ly vw vh cam-x cam-y clock))
                            (when-let [boss (:boss @state)] (draw-boss ctx boss t cam-x cam-y))
                            (when (= :mothership (:realm @state))
                              (draw-lasers ctx (:lasers @state) cam-x cam-y)
@@ -6693,7 +7230,7 @@
                                      (- (+ (:x player) (/ player-w 2)) cam-x)
                                      (- (+ (:y player) (/ player-h 2)) cam-y)
                                      ;; the mothership hall is lit by its own glowing lights
-                                     (case (:realm @state) :mothership 0.85 :hotland 0.9 light))
+                                     (case (:realm @state) :mothership 0.85 (:hotland :lava-arena) 0.9 light))
                          (doseq [[ox oy] (if space? (space-offsets) [[0 0]])]
                            (draw-flames ctx (:tiles world) vw vh (- cam-x ox) (- cam-y oy) t light))
                          (cond
@@ -6702,13 +7239,14 @@
                            (= :hotland (:realm @state)) (draw-hot-sky ctx vw vh cam-x t)
                            :else
                            (do (set! (.-globalCompositeOperation ctx) "destination-over")
-                               (set! (.-fillStyle ctx) (if (= :mothership (:realm @state)) "#2a2350" "#0b120e"))
+                               (set! (.-fillStyle ctx) (case (:realm @state) :mothership "#2a2350" :lava-arena "#2a110b" "#0b120e"))
                                (.fillRect ctx 0 0 vw vh)
                                (set! (.-globalCompositeOperation ctx) "source-over")))
                          (draw-eyes ctx enemies light cam-x cam-y)
                          (draw-fluffy-glow ctx (:fluffies @state) (:realm @state) player cam-x cam-y)
                          (draw-quest-mark ctx @state clock cam-x cam-y)
                          (draw-popups ctx popups cam-x cam-y)
+                         (when (:lava-rise @state) (draw-lava-warning ctx vw clock))
                          (reset! raf (js/requestAnimationFrame frame)))))]
          (resize)
          (.addEventListener js/window "resize" resize)
@@ -6759,7 +7297,7 @@
            ($ :div {:class "absolute top-20 right-4 select-none"}
               ($ mini-map {:state-ref state-ref}))))
        (when boss-hp
-         ($ boss-bar {:hp boss-hp :droid? boss-droid? :shield boss-shield}))
+         ($ boss-bar {:hp boss-hp :kind boss-kind :shield boss-shield}))
        (when touch?
          ($ :<>
             ($ touch-pad {:state-ref state-ref})
