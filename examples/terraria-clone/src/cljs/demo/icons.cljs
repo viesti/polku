@@ -242,7 +242,18 @@
                 "oppsppsppo"
                 "opbsppspbo"
                 "oooooooooo"
-                ".........."]}})
+                ".........."]}
+   :radio {:palette {\o "#3b2a1a" \r "#c0392b" \g "#2b2b2b" \w "#9e9e9e" \y "#ffd54a"}
+           :rows [".......o.."
+                  "......o..."
+                  ".....o...."
+                  "oooooooooo"
+                  "orrrrrrrro"
+                  "oggggrryro"
+                  "ogwgwrrrro"
+                  "oggggryyro"
+                  "oooooooooo"
+                  ".o......o."]}})
 
 (def ^:private pixels
   (into {}

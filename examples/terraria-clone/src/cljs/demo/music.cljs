@@ -18,11 +18,16 @@
                  :fade 0.5 :beat-fade 0.3}
    :boss-throw {:file "boss-throw-loop" :loop-end (/ 719360 48000) :sync :boss
                 :fade 0.5 :beat-fade 0.3}
-   ;; the boss tracks run through alien effects for the Droid of Goo
-   :droid-ground {:file "droid-ground-loop" :loop-end (/ 719360 48000) :sync :droid
-                  :fade 0.5 :beat-fade 0.3}
-   :droid-throw {:file "droid-throw-loop" :loop-end (/ 719360 48000) :sync :droid
-                 :fade 0.5 :beat-fade 0.3}
+   ;; the Droid of Goo's fight from Sonic Pi, 8 bars at 128 BPM after Sam Aaron's
+   ;; "rerezzed": the normal loop, the one while it lets out minions (doubled factory
+   ;; loop, arp an octave up) and the one once its shield is broken (harsher arp,
+   ;; snare and alarm); they switch on the beat
+   :droid-normal {:file "droid-normal-loop" :loop-end (/ 720000 48000) :sync :droid
+                  :fade 0.5 :beat-fade 0.3 :sprite :droid}
+   :droid-deploy {:file "droid-deploy-loop" :loop-end (/ 720000 48000) :sync :droid
+                  :fade 0.5 :beat-fade 0.3 :sprite :droid}
+   :droid-exposed {:file "droid-exposed-loop" :loop-end (/ 720000 48000) :sync :droid
+                   :fade 0.5 :beat-fade 0.3 :sprite :droid}
    :asteroid-drift {:file "asteroid-drift-loop" :loop-end (/ 1917184 48000) :fade 3}
    ;; 32 bars at 85 BPM from Sonic Pi: choir, wobble bass, pickaxe pings, an 8-bit lead,
    ;; bubbling lava and random lava showers
@@ -42,14 +47,16 @@
   {:lava-lake {:file "lava-lake-moves"
                :clips {:hop [0 1.005] :crouch [1.255 1.205] :jump [2.71 1.505]
                        :slam [4.465 5.505] :tremble [10.22 2.005] :melt [12.475 4.905]
-                       :reform [17.63 3.005] :split [20.885 3.505] :one-down [24.64 2.505]}}})
+                       :reform [17.63 3.005] :split [20.885 3.505] :one-down [24.64 2.505]}}
+   :droid {:file "droid-moves"
+           :clips {:jump [0 1.005] :deploy [1.255 1.805] :shield [3.31 3.405] :laser [6.965 2.205]}}})
 
 (def ^:private volume 0.6)
 (def ^:private stop-fade 2)
 (def ^:private muted-key "sandbox-music-muted")
 
 (defonce ^:private player
-  (atom {:ctx nil :master nil :buffers {} :current nil :wanted nil
+  (atom {:ctx nil :master nil :buffers {} :current nil :wanted nil :radio nil
          :muted? (= "1" (try (js/localStorage.getItem muted-key) (catch :default _ nil)))}))
 
 (defn- ext []
@@ -82,9 +89,14 @@
   (let [{:keys [loop-end sync fade beat-fade]} (tracks id)
         now (.-currentTime ctx)
         prev (:current @player)
+        radio (:radio @player)
+        ;; a paused radio song goes on from where it stopped
+        resume (when (= id (:id radio)) (:pos radio))
         ;; the tracks of a pair share chords and tempo, so the new one picks up on the same beat
-        pair? (and prev sync (= sync (:sync (tracks (:id prev)))))
-        offset (if pair? (mod (- now (:started prev)) loop-end) 0)
+        pair? (and (not resume) prev sync (= sync (:sync (tracks (:id prev)))))
+        offset (cond resume resume
+                     pair? (mod (- now (:started prev)) loop-end)
+                     :else 0)
         fade (if pair? beat-fade fade)
         src (.createBufferSource ctx)
         gain (.createGain ctx)]
@@ -97,13 +109,17 @@
     (.connect (.connect src gain) (:master @player))
     (.start src now offset)
     (fade-out! ctx prev fade)
-    (swap! player assoc :current {:id id :src src :gain gain :started (- now offset)})))
+    (swap! player #(cond-> (assoc % :current {:id id :src src :gain gain :started (- now offset)})
+                     resume (update :radio dissoc :pos)))))
 
 (defn- sync!
   "Starts, switches or stops the music so that it matches the wanted track."
   []
-  (let [{:keys [^js ctx current wanted muted?]} @player
-        target (when-not muted? wanted)]
+  (let [{:keys [^js ctx current wanted muted? radio]} @player
+        ;; a radio song plays instead of the area's music, and a paused one keeps it quiet
+        target (cond muted? nil
+                     radio (when-not (:paused? radio) (:id radio))
+                     :else wanted)]
     (when (and ctx (= "running" (.-state ctx)) (not= target (:id current)))
       (if target
         (when-not (= target (:loading @player))
@@ -117,10 +133,11 @@
           (.then (load ctx target)
                  (fn [buffer]
                    (swap! player #(cond-> % (= target (:loading %)) (dissoc :loading)))
-                   (let [{:keys [current wanted muted?]} @player]
-                     (when (and (= target wanted) (not muted?) (not= target (:id current)))
+                   (let [{:keys [current wanted muted? radio]} @player
+                         now-target (if radio (when-not (:paused? radio) (:id radio)) wanted)]
+                     (when (and (= target now-target) (not muted?) (not= target (:id current)))
                        (start! ctx target buffer))))))
-        (do (fade-out! ctx current stop-fade)
+        (do (fade-out! ctx current (if (:paused? radio) 0.3 stop-fade))
             (swap! player assoc :current nil))))))
 
 (defn want!
@@ -142,6 +159,36 @@
                    (set! (.-buffer src) buffer)
                    (.connect src (:master @player))
                    (.start src (.-currentTime ctx) offset length))))))))
+
+(defn radio
+  "The radio's song as {:id :paused?}, or nil when the radio is off."
+  []
+  (some-> (:radio @player) (select-keys [:id :paused?])))
+
+(defn radio-play!
+  "Plays the song `id` on the radio instead of the area's music. Playing the paused
+  song again goes on from where it stopped; another song starts from the beginning."
+  [id]
+  (swap! player (fn [{:keys [radio] :as p}]
+                  (assoc p :radio (if (= id (:id radio)) (assoc radio :paused? false) {:id id}))))
+  (sync!))
+
+(defn radio-pause!
+  "Pauses the radio's song, remembering where it was."
+  []
+  (let [{:keys [^js ctx current radio]} @player]
+    (when (and radio (not (:paused? radio)))
+      (let [pos (if (and ctx current (= (:id current) (:id radio)))
+                  (mod (- (.-currentTime ctx) (:started current)) (:loop-end (tracks (:id radio))))
+                  (:pos radio))]
+        (swap! player assoc :radio (cond-> (assoc radio :paused? true) pos (assoc :pos pos)))
+        (sync!)))))
+
+(defn radio-stop!
+  "Turns the radio off, so the area's music comes back."
+  []
+  (swap! player assoc :radio nil)
+  (sync!))
 
 (defn- unlock! []
   (let [{:keys [^js ctx]} @player]

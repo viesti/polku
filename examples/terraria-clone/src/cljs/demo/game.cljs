@@ -161,7 +161,7 @@
 (def shop-h 5)
 
 (def prices
-  {:torch 5 :rope 5 :star 15 :bar 10 :potion 10 :ruby 50 :mirror 40 :ore 8})
+  {:torch 5 :rope 2 :star 15 :bar 10 :potion 10 :ruby 50 :mirror 40 :ore 8})
 
 (defn- place-shop!
   "Levels the ground under a shop at a random surface spot away from the spawn point
@@ -2387,10 +2387,10 @@
      :vx 0 :vy 0 :facing 1 :walked 0 :ground? false :swing 0 :hp max-hp}))
 
 (def buy-prices
-  {:potion 10 :rope 5 :torch 5 :house 50 :paint-red 10 :paint-yellow 10 :paint-blue 10})
+  {:potion 10 :rope 3 :torch 5 :house 50 :paint-red 10 :paint-yellow 10 :paint-blue 10})
 
 (def buy-amounts
-  {:potion 1 :rope 5 :torch 1 :house 1 :paint-red 1 :paint-yellow 1 :paint-blue 1})
+  {:potion 1 :rope 1 :torch 1 :house 1 :paint-red 1 :paint-yellow 1 :paint-blue 1})
 
 (def house-item {:id :house :name "Fluffy House"})
 
@@ -2439,6 +2439,42 @@
   (if (and (not (:map? st)) (>= (:coins st 0) map-price))
     (-> st (add-coins (- map-price)) (assoc :map? true))
     st))
+
+(def radio-price 100)
+
+(defn- buy-radio
+  "Buys the radio for `radio-price` coins, once."
+  [st]
+  (if (and (not (:radio? st)) (>= (:coins st 0) radio-price))
+    (-> st (add-coins (- radio-price)) (assoc :radio? true))
+    st))
+
+;; the songs the radio can play, in the order the game reaches them
+(def songs-list
+  [[:overworld-day "Mine Valley by Day"]
+   [:overworld-night "Mine Valley by Night"]
+   [:slime-hollow "Slime Hollow"]
+   [:boss-ground "Lord of Goo"]
+   [:asteroid-drift "Asteroid Drift"]
+   [:droid-normal "Droid of Goo"]
+   [:hotland "Hotland"]
+   [:lava-lake-normal "Lava Lake"]])
+
+(defn- find-songs
+  "Adds the songs the player has come across to `:songs`: the day song from the start,
+  the night song once night falls, an area's song once they are there and a boss's
+  song once it is beaten."
+  [{:keys [realm songs] :as st}]
+  (let [found (cond-> (or songs #{:overworld-day})
+                (and (#{:overworld :mountains} realm) (not (:day? (time-of-day (:clock st 0)))))
+                (conj :overworld-night)
+                (= :slime realm) (conj :slime-hollow)
+                (#{:space :mothership} realm) (conj :asteroid-drift)
+                (#{:hotland :lava-arena} realm) (conj :hotland)
+                (:goo-beaten? st) (conj :boss-ground)
+                (:droid-beaten? st) (conj :droid-normal)
+                (:lava-beaten? st) (conj :lava-lake-normal))]
+    (if (= found songs) st (assoc st :songs found))))
 
 (defn star-count-in
   "Returns how many stars the bag holds."
@@ -3063,6 +3099,33 @@
                         :let [move (lava-move b a)]
                         :when move]
                   (music/sfx! :lava-lake move)))))))
+
+(defn- droid-music
+  "The Droid of Goo track that fits the fight: the minion one while it lets them out,
+  the harsher one once its shield is broken, otherwise the normal one."
+  [boss]
+  (cond (= :deploy (:mode boss)) :droid-deploy
+        (zero? (:shield boss 0)) :droid-exposed
+        :else :droid-normal))
+
+(defonce ^:private droid-seen (atom nil))
+
+(defn- droid-sounds!
+  "Plays the sound of each move the Droid of Goo made since the last frame: a hop, letting
+  out minions, its shield breaking and its eyes starting to charge a laser shot."
+  [st]
+  (let [b @droid-seen
+        a (when (= :mothership (:realm st)) (:boss st))]
+    (reset! droid-seen a)
+    (when (and (= :droid (:kind b)) (= :droid (:kind a)))
+      (when (and (:ground? b) (not (:ground? a)) (neg? (:vy a)) (= :bounce (:mode a)))
+        (music/sfx! :droid :jump))
+      (when (and (not= :deploy (:mode b)) (= :deploy (:mode a)))
+        (music/sfx! :droid :deploy))
+      (when (and (pos? (:shield b 0)) (zero? (:shield a 0)))
+        (music/sfx! :droid :shield))
+      (when (and (not (pos? (:charge b 0))) (pos? (:charge a 0)))
+        (music/sfx! :droid :laser)))))
 
 (defn- step-boss!
   "Moves the Lord of Goo or the Droid of Goo, adds the minions it throws to the slimes and hurts the player
@@ -5976,7 +6039,8 @@
           ($ :li "The bag has " bag-size " slots, each holding a stack of one kind of item; when it is full, new finds are lost")
           ($ :li "Digging gives Dirt and Stone blocks (up to 100 each); use them from the bag to build"))
        ($ help-section {:title "Shop"}
-          ($ :li "Find the shop on the surface and press E there to sell your finds and buy potions, rope and torches"))
+          ($ :li "Find the shop on the surface and press E there to sell your finds and buy potions, rope and torches")
+          ($ :li "Buy the Radio for " radio-price " coins to play the songs you have found: a place's song once you have been there, the night song after nightfall and a boss's song once it is beaten. Play replaces the area's music, Pause holds the song where it is and Stop brings the area's music back"))
        (when (seen :rope)
          ($ help-section {:title "Rope and torches"}
             ($ :li "Rope hangs down from where the mouse points, one rope per block; jump into it to grab it")
@@ -6506,9 +6570,52 @@
     ($ :canvas {:ref canvas-ref :width space-w :height space-h
                 :class "block w-[480px] max-w-[45vw] rounded-md border-2 border-indigo-400 [image-rendering:pixelated]"})))
 
-(defui coin-panel [{:keys [coins on-menu map? map-shown? on-map]}]
+(defn- radio-button [label on? on-click]
+  ($ :button {:class (if on?
+                       "flex-1 whitespace-nowrap rounded bg-sky-600 px-2 py-1 font-semibold hover:bg-sky-500"
+                       "flex-1 cursor-not-allowed whitespace-nowrap rounded bg-white/10 px-2 py-1 font-semibold text-white/40")
+              :disabled (not on?)
+              :on-click #(do (.blur (.-currentTarget %)) (on-click))}
+     label))
+
+(defui radio-panel
+  "Lists the songs found so far and plays, pauses or stops the chosen one on the radio."
+  [{:keys [songs]}]
+  (let [[on set-on!] (use-state (music/radio))
+        [pick set-pick!] (use-state (or (:id (music/radio)) :overworld-day))
+        act! (fn [f] (f) (set-on! (music/radio)))
+        playing? (and on (not (:paused? on)))]
+    ($ :div {:class "absolute top-20 right-4 w-72 rounded-lg border-2 border-sky-700 bg-slate-900/90 p-3 text-sm text-white shadow-xl select-none"}
+       ($ :div {:class "mb-2 flex items-center gap-1.5 text-base font-bold"}
+          ($ icons/icon {:id :radio :size 18}) "Radio")
+       ($ :ul {:class "mb-3 max-h-64 space-y-1 overflow-y-auto"}
+          (for [[id title] songs-list
+                :when (contains? songs id)]
+            ($ :li {:key (name id)}
+               ($ :button {:class (str "flex w-full items-center gap-2 rounded px-2 py-1 text-left "
+                                       (if (= id pick) "bg-sky-700" "bg-white/10 hover:bg-white/20"))
+                           :on-click #(do (.blur (.-currentTarget %)) (set-pick! id))}
+                  ($ :span {:class "flex-1"} title)
+                  (when (= id (:id on))
+                    ($ :span {:class "text-xs text-sky-200"} (if (:paused? on) "❚❚ paused" "♪ playing")))))))
+       ($ :div {:class "flex gap-2"}
+          (radio-button "▶︎ Play" (not (and playing? (= pick (:id on))))
+                        #(act! (fn [] (music/radio-play! pick))))
+          (radio-button "❚❚ Pause" playing? #(act! music/radio-pause!))
+          (radio-button "■ Stop" (boolean on) #(act! music/radio-stop!)))
+       (when (music/muted?)
+         ($ :div {:class "mt-2 text-xs text-white/60"} "The music is off; turn it on with ♪ Music to hear the radio.")))))
+
+(defui coin-panel [{:keys [coins on-menu map? map-shown? on-map radio? radio-shown? on-radio]}]
   (let [[muted? set-muted!] (use-state (music/muted?))]
     ($ :div {:class "absolute top-4 right-4 flex items-stretch gap-2 select-none"}
+       (when radio?
+         ($ :button {:class (str "flex items-center gap-1.5 rounded-md bg-black/50 px-3 py-2 text-lg font-bold hover:bg-black/70 "
+                                 (if radio-shown? "text-white" "text-white/70"))
+                     :title (if radio-shown? "Hide the radio" "Show the radio")
+                     :on-click #(do (.blur (.-currentTarget %)) (on-radio))}
+            ($ icons/icon {:id :radio :size 20})
+            "Radio"))
        (when map?
          ($ :button {:class (str "flex items-center gap-1.5 rounded-md bg-black/50 px-3 py-2 text-lg font-bold hover:bg-black/70 "
                                  (if map-shown? "text-white" "text-white/40"))
@@ -6572,7 +6679,7 @@
        ($ :div {:class "mb-3 flex items-center gap-1 text-xs text-amber-200/70"}
           "You have " ($ star-price {:amount stars})))))
 
-(defui shop-panel [{:keys [coins bag on-sell on-buy map? on-buy-map star-shop? on-buy-star
+(defui shop-panel [{:keys [coins bag on-sell on-buy map? on-buy-map radio? on-buy-radio star-shop? on-buy-star
                            space-map? on-buy-space-map]}]
   (let [sellable (filter #(and % (prices (:id %))) bag)
         money coins]
@@ -6607,7 +6714,15 @@
                                          "cursor-not-allowed rounded bg-white/10 px-2 py-0.5 font-semibold text-white/40")
                                 :disabled (not ok?)
                                 :on-click #(do (.blur (.-currentTarget %)) (on-buy-map))}
-                       "Buy"))))))
+                       "Buy")))))
+          ($ :li {:key "radio" :class "flex items-center gap-2 rounded bg-white/10 px-2 py-1"}
+             ($ icons/icon {:id :radio :size 20})
+             ($ :span {:class "flex-1"} "Radio")
+             (if radio?
+               ($ :span {:class "px-2 py-0.5 font-semibold text-emerald-300"} "Owned")
+               ($ :<>
+                  ($ price {:amount radio-price})
+                  (buy-button (>= money radio-price) on-buy-radio)))))
        ($ :div {:class "mb-3 flex items-center gap-1 text-xs text-amber-200/70"}
           "You have " ($ price {:amount money}))
        (when star-shop?
@@ -6963,6 +7078,9 @@
         [bag set-bag!] (use-state [])
         [map? set-map!] (use-state false)
         [map-shown? set-map-shown!] (use-state true)
+        [radio? set-radio!] (use-state false)
+        [radio-shown? set-radio-shown!] (use-state false)
+        [songs set-songs!] (use-state #{})
         [quest set-quest!] (use-state nil)
         [star-shop? set-star-shop!] (use-state false)
         [space-map? set-space-map!] (use-state false)
@@ -6995,6 +7113,11 @@
                      (when-let [state @state-ref]
                        (sync! (swap! state buy-map))
                        (set-map-shown! true)))
+        on-buy-radio (fn []
+                       (when-let [state @state-ref]
+                         (sync! (swap! state buy-radio))
+                         (set-map-shown! false)
+                         (set-radio-shown! true)))
         on-buy (fn [id]
                  (when-let [state @state-ref]
                    (sync! (swap! state buy id))))
@@ -7133,6 +7256,7 @@
                              _ (swap! state assoc :clock clock)
                              tod (time-of-day clock)
                              _ (lava-sounds! @state)
+                             _ (droid-sounds! @state)
                              _ (music/want! (case (:realm @state)
                                               (:overworld :mountains) (if (:day? tod) :overworld-day :overworld-night)
                                               :slime :slime-hollow
@@ -7142,11 +7266,7 @@
                                                        (:leap :perch) :boss-throw
                                                        :boss-ground)
                                               :space :asteroid-drift
-                                              ;; the droid's minion release plays the throwing part
-                                              :mothership (case (get-in @state [:boss :mode])
-                                                            nil :asteroid-drift
-                                                            :deploy :droid-throw
-                                                            :droid-ground)
+                                              :mothership (if-let [boss (:boss @state)] (droid-music boss) :asteroid-drift)
                                               :hotland :hotland
                                               :lava-arena (if-let [boss (:boss @state)] (lava-music boss) :hotland)
                                               nil))
@@ -7161,7 +7281,7 @@
                                  (flow-ooze! (:tiles world) levels @flips))
                              _ (step-enemies! state (:tiles world) (:surface world) light dt)
                              _ (step-boss! state (:tiles world) dt)
-                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-lava-rise dt) (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
+                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-lava-rise dt) find-songs (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
                              _ (set-quest! (:quest @state))
                              _ (when (and (= :slime (:realm @state)) (:gate-open? @state)
                                           (touching? player (assoc (:gate world) :w gate-w :h gate-h)))
@@ -7192,6 +7312,8 @@
                              _ (set-coins! (:coins @state 0))
                              _ (set-bag! (:bag @state))
                              _ (set-map! (boolean (:map? @state)))
+                             _ (set-radio! (boolean (:radio? @state)))
+                             _ (set-songs! (:songs @state #{:overworld-day}))
                              _ (set-space-map! (boolean (:space-map? @state)))
                              _ (set-in-space! space?)
                              _ (set-paper! (when (:paper-open? @state) (:paper @state)))
@@ -7324,8 +7446,13 @@
           ($ health-bar {:hp hp})
           ($ quest-panel {:quest quest :bag bag}))
        ($ coin-panel {:coins coins :on-menu #(set-menu! not)
-                      :map? (or map? space-map?) :map-shown? map-shown? :on-map #(set-map-shown! not)})
-       (when map-shown?
+                      :map? (or map? space-map?) :map-shown? map-shown?
+                      :on-map #(do (set-map-shown! not) (set-radio-shown! false))
+                      :radio? radio? :radio-shown? radio-shown?
+                      :on-radio #(do (set-radio-shown! not) (set-map-shown! false))})
+       (when (and radio? radio-shown?)
+         ($ radio-panel {:songs songs}))
+       (when (and map-shown? (not (and radio? radio-shown?)))
          (cond
            (and in-space? space-map?)
            ($ :div {:class "absolute top-20 right-4 select-none"}
@@ -7343,6 +7470,7 @@
        (when at-shop?
          ($ shop-panel {:coins coins :bag bag :on-sell on-sell :on-buy on-buy
                         :map? map? :on-buy-map on-buy-map
+                        :radio? radio? :on-buy-radio on-buy-radio
                         :star-shop? star-shop? :on-buy-star on-buy-star
                         :space-map? space-map? :on-buy-space-map on-buy-space-map}))
        ;; the last paper bought opens again from here, anywhere and for free; the button
