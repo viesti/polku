@@ -156,23 +156,23 @@
      (seq (:screenshots m))
      ["- Read every screenshot (they are images). The red strokes mark what the user means by words like \"this\" or \"here\"."])
    ["- Decide how you would do it. Read the source as much as you need, but do not change any files yet."
-    (str "- Send the plan to the user's browser: `npx polku plan " id " -m \"<plan>\"`. Write two to four "
+    (str "- Send the plan to the user's browser: `npx --no-install polku plan " id " -m \"<plan>\"`. Write two to four "
          "short sentences for a non-developer that say what will change on the page, including the choices "
          "they left open (what something looks like, how it behaves). The user approves or rejects it there.")
     (str "- If the message is a question, or something you cannot do, answer it instead with "
-         "`npx polku done " id " -m \"<answer>\"` and send no plan.")
-    (str "- Then stop working on this request. `npx polku wait` returns it again with the plan once the user "
+         "`npx --no-install polku done " id " -m \"<answer>\"` and send no plan.")
+    (str "- Then stop working on this request. `npx --no-install polku wait` returns it again with the plan once the user "
          "approves it. A rejected plan does not come back; the user sends a new request instead.")]))
 
 (defn- build-steps [id]
   ["1. Change the application source to do what the approved plan says. The app is running with live reload, so saved changes appear in the user's browser without a restart."
-   (str "2. Report with `npx polku progress " id " -m \"<step>\"` when you start each part of the plan, when you "
+   (str "2. Report with `npx --no-install polku progress " id " -m \"<step>\"` when you start each part of the plan, when you "
         "make a decision that changes what they will see, and when you start checking the result. The user does "
         "not see this terminal, so send anything here they would care about to the widget too. Do not report "
         "problems in your own work (compile errors, crashes, retries), and do not report every file edit.")
    "3. Check that the change compiled and the app still works."
    (str "4. Report back to the user's browser with a one-sentence, non-technical message: "
-        "`npx polku done " id " -m \"<what changed>\"`.")])
+        "`npx --no-install polku done " id " -m \"<what changed>\"`.")])
 
 (defn build-task
   "Returns the full prompt for an agent. A claimed session asks for a plan; a building one

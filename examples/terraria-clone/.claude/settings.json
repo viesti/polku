@@ -2,6 +2,7 @@
   "permissions": {
     "allow": [
       "Bash(npx polku *)",
+      "Bash(npx --no-install polku *)",
       "Bash(curl -s localhost:3000*)",
       "Bash(curl -s -X * localhost:3000*)",
       "Bash(curl -s localhost:4777*)",
@@ -18,7 +19,7 @@
     "PermissionRequest": [
       {
         "matcher": "*",
-        "hooks": [{ "type": "command", "command": "npx polku permission-hook", "timeout": 310 }]
+        "hooks": [{ "type": "command", "command": "npx --no-install polku permission-hook", "timeout": 310 }]
       }
     ]
   }

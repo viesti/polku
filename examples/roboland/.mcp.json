@@ -3,6 +3,7 @@
     "polku": {
       "command": "npx",
       "args": [
+        "--no-install",
         "polku",
         "mcp"
       ]

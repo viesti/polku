@@ -3,6 +3,7 @@
     "blockReadsOutsideWorkingDirectories": true,
     "allow": [
       "Bash(npx polku *)",
+      "Bash(npx --no-install polku *)",
       "Bash(curl -s localhost:3000*)",
       "Bash(curl -s -X * localhost:3000*)",
       "Bash(curl -s localhost:4777*)",

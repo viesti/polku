@@ -276,7 +276,7 @@ Common options:
     (when-not (get-in config ["mcpServers" "polku"])
       (fs/writeFileSync file (str (js/JSON.stringify
                                    (clj->js (assoc-in config ["mcpServers" "polku"]
-                                                      {"command" "npx" "args" ["polku" "mcp"]}))
+                                                      {"command" "npx" "args" ["--no-install" "polku" "mcp"]}))
                                    nil 2)
                                   "\n"))
       (println "added the polku server to .mcp.json"))))
