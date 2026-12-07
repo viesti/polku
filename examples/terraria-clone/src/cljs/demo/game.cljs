@@ -4474,6 +4474,7 @@
                     (some->> (:paperboy st) ((fn [b] (near-player? st (:x b) (:y b) (* 30 T))))))
                 (conj :paper)
                 (or (= :space realm) star-shop? (has? :star)) (conj :space)
+                (or (#{:hotland :lava-arena} realm) (:droid-beaten? st)) (conj :hotland)
                 (or (= :mountains realm) (has? :ore) (has? :hay)) (conj :mountains))
         seen  (or (:seen st) #{})]
     (if (every? seen found)
@@ -5385,17 +5386,49 @@
 (defn- item-plural [id]
   (case id :hay "Hay" :torch "Torches" (str (item-name id) "s")))
 
+(defn- unopened-count
+  "Counts how many of item `id` still lie in unopened chests in every world made so far."
+  [{:keys [realm worlds away] :as st} id]
+  (->> (keys worlds)
+       (mapcat (fn [r] (if (= r realm)
+                         (:chests st)
+                         (get-in away [r :chests] (get-in worlds [r :chests])))))
+       (remove :open?)
+       (mapcat :items)
+       (filter #(= id (:id %)))
+       (map :count)
+       (reduce + 0)))
+
+(defn- hay-left
+  "Counts the hay tiles still growing in the valley and the mountains."
+  [{:keys [worlds]}]
+  (reduce + 0 (for [r [:overworld :mountains]
+                    :let [^js tiles (get-in worlds [r :tiles])]
+                    :when tiles]
+                (.-length (.filter tiles #(= hay %))))))
+
+(defn- obtainable?
+  "Checks that the player can still get `count` of item `id`: torches are sold in the
+  shop, and anything else is counted from the bag together with what is left in
+  unopened chests, or in the fields for hay."
+  [st {:keys [id count]}]
+  (or (contains? buy-prices id)
+      (>= (+ (bag-count (:bag st) id)
+             (if (= :hay id) (hay-left st) (unopened-count st id)))
+          count)))
+
 (defn- new-wish
   "Returns a quest offered by the Fluffy living in house `hi`: a lost friend, a sick
-  Fluffy wanting a Healing Potion, a wish for an item, or a wish for a colour other
-  than the one it has."
-  [{:keys [houses fluffies]} hi]
+  Fluffy wanting a Healing Potion, a wish for an item that can still be found, or a
+  wish for a colour other than the one it has."
+  [{:keys [houses fluffies] :as st} hi]
   (let [f (get fluffies (get-in houses [hi :resident]))
-        kind (rand-nth [:friend :sick :item :color])]
+        items (filterv #(obtainable? st %) wish-items)
+        kind (rand-nth (cond-> [:friend :sick :color] (seq items) (conj :item)))]
     (case kind
       :friend {:stage :offered :giver hi :kind :friend}
       :sick {:stage :offered :giver hi :kind :sick :item :potion :count 1}
-      :item (let [{:keys [id count]} (rand-nth wish-items)]
+      :item (let [{:keys [id count]} (rand-nth items)]
               {:stage :offered :giver hi :kind :item :item id :count count})
       :color (let [c (rand-nth (filterv #(> (hue-gap (:hue %) (fluffy-hue (or f {}))) 30) wish-colors))]
                {:stage :offered :giver hi :kind :color :color (:name c) :hue (:hue c)}))))
@@ -6026,7 +6059,7 @@
   records in `seen`, so the help does not give away what is still to come."
   [{:keys [seen]}]
   (let [seen (or seen #{})
-        hidden (count (remove seen [:rope :slimes :dimension :goo :fluffies :robbers :drones :space :paper]))]
+        hidden (count (remove seen [:rope :slimes :dimension :goo :fluffies :robbers :drones :space :hotland :paper]))]
     ($ :div {:class "max-h-[55vh] overflow-y-auto pr-1"}
        ($ help-section {:title "Controls"}
           ($ :li "A and D or the left and right arrow keys move, Space or the up arrow jumps")
@@ -6089,9 +6122,16 @@
             ($ :li "Purple aliens float after you and hurt on touch; " alien-hp-min " to " alien-hp-max " pickaxe hits pop one for " alien-reward " coins")
             ($ :li "Touch the gold stars to collect them and sell them at the shop")
             ($ :li "Once you have collected " mothership-stars " stars, an alien mothership flies over to you; hit it with the pickaxe to go aboard and fight the Droid of Goo for " droid-reward " coins. Its energy shield takes " droid-shield-max " hits before the droid itself can be hurt. Gravity in the ship is a little lighter than at home")
-            ($ :li "Once the Droid of Goo is beaten, the mothership stays in space and flies you to Hotland: a hot world with lava lakes, a sea of lava at the bottom and vents that spout fire now and then. Lava and fire burn, and so does the trail of magma that magma slimes leave where they jump and land. The portal by the landing spot takes you back to space")
-            ($ :li "If a magma slime falls into Hotland's lava sea, the lava starts rising. When it reaches you, it carries you unharmed to the arena of Lava Lake, a huge boulder of magma that rolls and hops at you. Now and then it crouches, glowing brighter, and makes a big jump that splashes burning lava to both sides where it lands. When it trembles, get up on a ledge: it melts into a flood of lava over the whole floor and then forms again. At half health it splits into two smaller balls, and you must break both. Beat it for 150 coins and a portal back to Hotland. Once it is beaten, the lava never rises again")
-            ($ :li "Once you have a star, the shop also sells things for stars: a Magic Mirror to stand on the ground (hit it with the pickaxe to take it back), Firework Rockets, a Map of Space, and an Alien Tamer that turns the nearest alien into a tame friend who follows you like a Fluffy")))
+            ($ :li "Once you have a star, the shop also sells things for stars: a Magic Mirror to stand on the ground (hit it with the pickaxe to take it back), Firework Rockets, a Map of Space, and an Alien Tamer that turns the nearest alien into a tame friend who follows you like a Fluffy")
+            ($ :li "Once the Droid of Goo is beaten, the mothership stays in space; hit it with the pickaxe to fly to Hotland")))
+       (when (seen :hotland)
+         ($ help-section {:title "Hotland"}
+            ($ :li "Hotland is a hot world with lava lakes, a sea of lava at the bottom and vents that spout fire now and then. The portal by the landing spot takes you back to space")
+            ($ :li "Lava and fire burn, and so does the trail of magma that magma slimes leave where they jump and land")
+            ($ :li "If a magma slime falls into the lava sea, the lava starts rising. When it reaches you, it carries you unharmed to the arena of Lava Lake")
+            ($ :li "Lava Lake is a huge boulder of magma that rolls and hops at you. Now and then it crouches, glowing brighter, and makes a big jump that splashes burning lava to both sides where it lands")
+            ($ :li "When Lava Lake trembles, get up on a ledge: it melts into a flood of lava over the whole floor and then forms again. At half health it splits into two smaller balls, and you must break both")
+            ($ :li "Beat Lava Lake for " lava-boss-reward " coins and a portal back to Hotland. Once it is beaten, the lava never rises again")))
        (when (pos? hidden)
          ($ :p {:class "mt-3 text-xs italic text-white/60"} "More tips appear here as you discover new things.")))))
 
