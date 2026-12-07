@@ -83,7 +83,7 @@ cd demo
 npm run agent:agy
 ```
 
-`npm run agent:agy` opens the Antigravity CLI (`agy --mode auto -i ...`) with a first prompt that starts the Polku loop. You can also open the demo directory in Antigravity (App, IDE or `agy`) and ask it to use the `polku` skill. To run headless:
+`npm run agent:agy` opens the Antigravity CLI (`agy --mode auto --add-dir ../packages/polku --add-dir ../.git -i ...`) with a first prompt that starts the Polku loop; the `--add-dir` flags mount the linked `packages/polku` directory and repo `.git` into Antigravity's terminal sandbox. For sandboxed commands to check `localhost` endpoints without falling back outside the sandbox, allow `read_url(localhost)` under `/permissions` → **Project** (and if Node is managed by `mise`, allow `read_file(~/.local/share/mise)` globally; on macOS, Homebrew `git` avoids `/usr/bin/git`'s `xcode-select` sandbox error). You can also open the demo directory in Antigravity (App, IDE or `agy`) and ask it to use the `polku` skill. To run headless:
 
 ```sh
 npx polku watch -- agy --mode accept-edits -p
@@ -113,7 +113,7 @@ The demo and each example carry their own copy of the Polku skill in `.claude/sk
 
 ```sh
 npm install --save-dev polku     # from this repo: build packages/polku, then npm install --save-dev ../packages/polku
-npx polku init                   # installs .claude/skills/polku and .agents/skills/polku, adds .mcp.json, ignores .polku/
+npx polku init                   # installs .claude/skills/polku, .agents/skills/polku, .mcp.json, .agents/mcp_config.json, ignores .polku/
 npx polku serve                  # alongside the app's dev server
 ```
 

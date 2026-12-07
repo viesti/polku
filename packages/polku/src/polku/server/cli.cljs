@@ -45,7 +45,7 @@
       --port <n>        Port of the ingest server (default 4777)
       --timeout <s>     Seconds to wait for an answer (default 300)
   mcp                   Serve sessions to an agent as MCP tools over stdio
-  init                  Install the Polku skill (Claude Code & Antigravity), MCP server entry and gitignore entry
+  init                  Install the Polku skill and MCP config (Claude Code & Antigravity) and gitignore entry
 
 Common options:
       --dir <path>      Workspace directory for session artifacts (default .polku)
@@ -267,19 +267,22 @@ Common options:
       (println "added .polku/ to .gitignore"))))
 
 (defn- install-mcp-entry!
-  "Adds the Polku server to the project's .mcp.json, keeping the entries that are already there."
+  "Adds the Polku server to `.mcp.json` (Claude Code) and `.agents/mcp_config.json`
+  (Antigravity), keeping the entries that are already there."
   []
-  (let [file   (path/resolve ".mcp.json")
-        config (if (fs/existsSync file)
-                 (js->clj (js/JSON.parse (fs/readFileSync file "utf8")))
-                 {})]
-    (when-not (get-in config ["mcpServers" "polku"])
-      (fs/writeFileSync file (str (js/JSON.stringify
-                                   (clj->js (assoc-in config ["mcpServers" "polku"]
-                                                      {"command" "npx" "args" ["--no-install" "polku" "mcp"]}))
-                                   nil 2)
-                                  "\n"))
-      (println "added the polku server to .mcp.json"))))
+  (doseq [rel [".mcp.json" ".agents/mcp_config.json"]]
+    (let [file   (path/resolve rel)
+          config (if (fs/existsSync file)
+                   (js->clj (js/JSON.parse (fs/readFileSync file "utf8")))
+                   {})]
+      (when-not (get-in config ["mcpServers" "polku"])
+        (fs/mkdirSync (path/dirname file) #js {:recursive true})
+        (fs/writeFileSync file (str (js/JSON.stringify
+                                     (clj->js (assoc-in config ["mcpServers" "polku"]
+                                                        {"command" "npx" "args" ["--no-install" "polku" "mcp"]}))
+                                     nil 2)
+                                    "\n"))
+        (println "added the polku server to" rel)))))
 
 (def ^:private commands
   {"serve"   (fn [{:keys [root opts]}]
