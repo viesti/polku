@@ -27,7 +27,7 @@ Planning a request:
 
 Building an approved plan:
 
-7. Make the change in the application source, as the approved plan describes. Follow the project's own instructions (CLAUDE.md) for where code lives and how reload works. Keep the change as small as the request; do not restart dev processes unless reload cannot pick the change up. Report progress as you go (see below).
+7. Make the change in the application source, as the approved plan describes. Follow the project's own instructions (CLAUDE.md or AGENTS.md) for where code lives and how reload works. Keep the change as small as the request; do not restart dev processes unless reload cannot pick the change up. Report progress as you go (see below).
 8. Check that the change compiled and that the app still loads.
 9. Update the summary of the unsaved changes (see below).
 10. Tell the user what happened in one plain sentence: `npx polku done <id> -m "Added a title to the page."` The message appears in the widget in their browser. If you could not do what the plan said, or had to deviate from it, say that in the message.
@@ -67,7 +67,7 @@ The user watches the page while you work, and early in a request the page often 
 
 ## Notes
 
-- Edit source files with the Edit and Write tools, not with shell commands such as `sed -i`. A shell edit can stop for a permission prompt in this terminal, and the user, who watches only the browser, waits without knowing why.
+- Edit source files with your file-editing tools, not with shell commands such as `sed -i`. A shell edit can stop for a permission prompt in this terminal, and the user, who watches only the browser, waits without knowing why.
 - Speech recognition mis-hears words. Prefer the reading that fits the frames and the app.
 - If a request is ambiguous, pick the most likely reading and state the assumption in the plan. The user rejects the plan if the reading is wrong.
 - The MCP tools `get_context_summary` and `get_interaction_events` return the brief and the raw events, such as the full pointer path with `types: ["move"]`. Without the MCP server, `npx polku summary [id]` and `npx polku events [id] --type move` print the same.

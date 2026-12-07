@@ -17,19 +17,37 @@ npm run dev          # PostgreSQL, backend + nREPL, shadow-cljs, Tailwind, polku
 
 ## Start the agent
 
-In a second terminal in this directory:
+In a second terminal in this directory, start either Claude Code or Antigravity.
+
+### Claude Code
 
 ```sh
 npm run agent
 ```
 
-`npm run agent` opens Claude Code with a first prompt that starts the Polku loop. In a Claude Code session that is already open, type `/polku` instead. Until one of the two has happened, recordings wait in .polku/sessions with status `complete`.
+`npm run agent` opens Claude Code with a first prompt that starts the Polku loop. In a Claude Code session that is already open, type `/polku` instead.
 
-To run the agent headless instead, with one fresh `claude -p` run per request:
+To run headless instead, with one fresh `claude -p` run per request:
 
 ```sh
 npx polku watch -- claude -p --permission-mode acceptEdits
 ```
+
+### Antigravity
+
+```sh
+npm run agent:agy
+```
+
+`npm run agent:agy` opens the Antigravity CLI (`agy --mode auto -i ...`) with a first prompt that starts the Polku loop. You can also open this directory in Antigravity (App, IDE or `agy`) and ask it to use the `polku` skill.
+
+To run headless instead, with one fresh `agy -p` run per request:
+
+```sh
+npx polku watch -- agy --mode accept-edits -p
+```
+
+Until an agent is started, recordings wait in `.polku/sessions` with status `complete`.
 
 ## Record a request
 
@@ -45,4 +63,4 @@ Stop `npm run dev` and the agent, then run `bb reset` (needs [Babashka](https://
 
 ## For the agent
 
-CLAUDE.md describes the stack, where code goes and how changes reach the page. The Polku skill is in .claude/skills/polku and the MCP server entry in .mcp.json, both installed by `npx polku init`.
+`CLAUDE.md` (and `AGENTS.md`, symlinked to it for Antigravity) describes the stack, where code goes and how changes reach the page. The Polku skill is in `.claude/skills/polku` (Claude Code) and `.agents/skills/polku` (Antigravity), and the MCP server entry in `.mcp.json`, all installed by `npx polku init`.

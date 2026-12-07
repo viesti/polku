@@ -40,12 +40,12 @@
   events [id]           Print the raw events of a session as JSON lines
       --type <t>        Only events of this type; repeatable
   list                  List sessions and their status
-  permission-hook       Claude Code PermissionRequest hook: ask in the browser widget and
-                        print the answer; falls back to the terminal prompt if unanswered
+  permission-hook       Claude Code PermissionRequest / Antigravity PreToolUse hook: ask in the
+                        browser widget and print the answer; falls back to the terminal prompt if unanswered
       --port <n>        Port of the ingest server (default 4777)
       --timeout <s>     Seconds to wait for an answer (default 300)
   mcp                   Serve sessions to an agent as MCP tools over stdio
-  init                  Install the Claude Code skill, MCP server entry and gitignore entry in this project
+  init                  Install the Polku skill (Claude Code & Antigravity), MCP server entry and gitignore entry
 
 Common options:
       --dir <path>      Workspace directory for session artifacts (default .polku)
@@ -191,37 +191,48 @@ Common options:
               (.catch (fn [_] (resolve nil))))))))))
 
 (defn- permission-hook
-  "Shows a Claude Code permission request in the browser widget and prints the user's answer
-  as hook output. Prints nothing when the server is unreachable or nobody answers in time,
-  which leaves the decision to the agent's own prompt."
+  "Shows a Claude Code PermissionRequest or Antigravity PreToolUse hook request in the browser
+  widget and prints the user's answer as hook output. Prints nothing when the server is unreachable
+  or nobody answers in time, which leaves the decision to the agent's own prompt."
   [{:keys [port timeout]}]
-  (let [base     (str "http://127.0.0.1:" port)
-        !id      (atom nil)
-        withdraw (fn []
-                   (if-let [id @!id]
-                     (-> (post-json (str base "/approvals/" id "/decision") #js {:status "withdrawn"})
-                         (.catch (fn [_]))
-                         (.finally #(js/process.exit 0)))
-                     (js/process.exit 0)))]
+  (let [base        (str "http://127.0.0.1:" port)
+        !id         (atom nil)
+        !agy?       (atom false)
+        withdraw    (fn []
+                      (if-let [id @!id]
+                        (-> (post-json (str base "/approvals/" id "/decision") #js {:status "withdrawn"})
+                            (.catch (fn [_]))
+                            (.finally #(js/process.exit 0)))
+                        (js/process.exit 0)))]
     (.on js/process "SIGTERM" withdraw)
     (.on js/process "SIGINT" withdraw)
     (-> (read-stdin)
         (.then (fn [text]
-                 (let [^js hook (js/JSON.parse text)]
+                 (let [^js hook (js/JSON.parse text)
+                       ^js tc   (.-toolCall hook)]
+                   (reset! !agy? (boolean tc))
                    (post-json (str base "/approvals")
-                              #js {:tool (.-tool_name hook) :input (.-tool_input hook)}))))
+                              (if tc
+                                #js {:tool (.-name tc) :input (.-args tc)}
+                                #js {:tool (.-tool_name hook) :input (.-tool_input hook)})))))
         (.then (fn [^js r]
                  (reset! !id (.-id r))
                  (await-decision base (.-id r) (js/Number (or timeout 300)))))
         (.then (fn [decision]
                  (if decision
                    (println (js/JSON.stringify
-                             (clj->js {:hookSpecificOutput
-                                       {:hookEventName "PermissionRequest"
-                                        :decision (if (= "allow" decision)
-                                                    {:behavior "allow"}
-                                                    {:behavior "deny"
-                                                     :message  "The user denied this in the browser."})}})))
+                             (clj->js
+                              (if @!agy?
+                                (if (= "allow" decision)
+                                  {:decision "allow"}
+                                  {:decision "deny"
+                                   :reason   "The user denied this in the browser."})
+                                {:hookSpecificOutput
+                                 {:hookEventName "PermissionRequest"
+                                  :decision (if (= "allow" decision)
+                                              {:behavior "allow"}
+                                              {:behavior "deny"
+                                               :message  "The user denied this in the browser."})}}))))
                    (withdraw))))
         (.catch (fn [_] (withdraw))))))
 
@@ -240,13 +251,15 @@ Common options:
                     (watch-loop root command))))))
 
 (defn- install-skill! []
-  (let [src    (path/join js/__dirname ".." "skill" "SKILL.md")
-        dest   (path/resolve ".claude/skills/polku/SKILL.md")
-        ignore (path/resolve ".gitignore")
+  (let [src     (path/join js/__dirname ".." "skill" "SKILL.md")
+        dests   [(path/resolve ".claude/skills/polku/SKILL.md")
+                 (path/resolve ".agents/skills/polku/SKILL.md")]
+        ignore  (path/resolve ".gitignore")
         current (if (fs/existsSync ignore) (fs/readFileSync ignore "utf8") "")]
-    (fs/mkdirSync (path/dirname dest) #js {:recursive true})
-    (fs/copyFileSync src dest)
-    (println "wrote" (path/relative (js/process.cwd) dest))
+    (doseq [dest dests]
+      (fs/mkdirSync (path/dirname dest) #js {:recursive true})
+      (fs/copyFileSync src dest)
+      (println "wrote" (path/relative (js/process.cwd) dest)))
     (when-not (some #(= ".polku" (str/replace (str/trim %) #"/$" "")) (str/split-lines current))
       (fs/writeFileSync ignore (str current
                                     (when (and (seq current) (not (str/ends-with? current "\n"))) "\n")
