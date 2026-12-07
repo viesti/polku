@@ -8,6 +8,7 @@
     "api": "clojure -M:dev",
     "polku": "polku serve",
     "agent": "claude \"Use the polku skill: start waiting for requests, propose a plan for each one and implement it once the user approves the plan.\"",
+    "agent:agy": "agy --mode auto -i \"Use the polku skill: start waiting for requests, propose a plan for each one and implement it once the user approves the plan.\"",
     "dev": "concurrently --kill-others-on-fail -n api,cljs,css,polku,open -c blue,green,magenta,yellow,gray npm:api npm:cljs npm:css npm:polku npm:open 2>&1 | tee .dev.log",
     "open": "bin/open-when-ready"
   },

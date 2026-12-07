@@ -61,24 +61,39 @@ npm run dev          # PostgreSQL, backend + nREPL, shadow-cljs, Tailwind, polku
 
 `npm run dev` opens http://localhost:3000 in the default browser once the backend answers and the first frontend build is done (set `NO_OPEN=1` to skip that). Recording needs Chrome, so open the address there if another browser is the default. The page is blank apart from the Record button in the lower right corner.
 
-In a second terminal, start the agent in the demo directory:
+In a second terminal, start the agent in the demo directory.
+
+**Claude Code:**
 
 ```sh
 cd demo
 npm run agent
 ```
 
-`npm run agent` opens Claude Code with a first prompt that starts the Polku loop. In a Claude Code session that is already open, type `/polku` instead. Until one of the two has happened, recordings wait in .polku/sessions with status `complete`.
-
-Then, in the browser: press Record, allow the microphone and tab sharing, say or type what you want ("add a heading that says Orders, and under it a table of orders with customer and amount"), and press Stop & send. Or press Chat, type the request and press Send. The widget shows the agent's plan, and the agent starts changing the app only after you press Approve. The widget then lists the steps and finally what the agent did.
-
-To return the demo to the blank page, stop `npm run dev` and the agent, then run `bb reset` in the demo directory (needs [Babashka](https://babashka.org)). It lists the uncommitted changes under src and resources, asks for confirmation, then discards them, recreates the database and deletes the recordings.
-
-To run the agent headless instead, with one fresh `claude -p` run for each plan and another for each approved plan:
+`npm run agent` opens Claude Code with a first prompt that starts the Polku loop. In a Claude Code session that is already open, type `/polku` instead. To run headless with one fresh run per plan and build:
 
 ```sh
 npx polku watch -- claude -p --permission-mode acceptEdits
 ```
+
+**Antigravity:**
+
+```sh
+cd demo
+npm run agent:agy
+```
+
+`npm run agent:agy` opens the Antigravity CLI (`agy --mode auto -i ...`) with a first prompt that starts the Polku loop. You can also open the demo directory in Antigravity (App, IDE or `agy`) and ask it to use the `polku` skill. To run headless:
+
+```sh
+npx polku watch -- agy --mode accept-edits -p
+```
+
+Until an agent is started, recordings wait in `.polku/sessions` with status `complete`.
+
+Then, in the browser: press Record, allow the microphone and tab sharing, say or type what you want ("add a heading that says Orders, and under it a table of orders with customer and amount"), and press Stop & send. Or press Chat, type the request and press Send. The widget shows the agent's plan, and the agent starts changing the app only after you press Approve. The widget then lists the steps and finally what the agent did.
+
+To return the demo to the blank page, stop `npm run dev` and the agent, then run `bb reset` in the demo directory (needs [Babashka](https://babashka.org)). It lists the uncommitted changes under src and resources, asks for confirmation, then discards them, recreates the database and deletes the recordings.
 
 ## Examples
 
@@ -92,13 +107,13 @@ The examples directory holds apps that an agent built from the blank demo throug
 
 Run an example the same way as the demo, from its own directory. They all use ports 3000, 4777 and 5433, so run one at a time.
 
-The demo and each example carry their own copy of the Polku skill in .claude/skills/polku. After changing packages/polku/skill/SKILL.md, run `npx polku init` in each of them, or copy the file over.
+The demo and each example carry their own copy of the Polku skill in `.claude/skills/polku` (Claude Code) and `.agents/skills/polku` (Antigravity). After changing `packages/polku/skill/SKILL.md`, run `npx polku init` in each of them, or copy the file over.
 
 ## Adding Polku to another app
 
 ```sh
 npm install --save-dev polku     # from this repo: build packages/polku, then npm install --save-dev ../packages/polku
-npx polku init                   # installs .claude/skills/polku, adds the MCP server to .mcp.json, ignores .polku/
+npx polku init                   # installs .claude/skills/polku and .agents/skills/polku, adds .mcp.json, ignores .polku/
 npx polku serve                  # alongside the app's dev server
 ```
 
@@ -141,7 +156,9 @@ Publish asks for confirmation and warns when there are unsaved changes, because 
 
 ### Approving permission requests in the browser
 
-The person in the browser cannot see the agent's terminal, so a permission prompt there stalls the loop. `polku permission-hook` is a Claude Code `PermissionRequest` hook that shows the request in the widget with Allow and Deny buttons and passes the answer back to the agent. If the server is unreachable or nobody answers within `--timeout` seconds (default 300), the agent falls back to its own terminal prompt. `polku init` does not install the hook, so add it to the project's .claude/settings.json:
+The person in the browser cannot see the agent's terminal, so a permission prompt there stalls the loop. `polku permission-hook` shows the request in the widget with Allow and Deny buttons and passes the answer back to the agent. If the server is unreachable or nobody answers within `--timeout` seconds (default 300), the agent falls back to its own terminal prompt. `polku init` does not install the hook.
+
+**Claude Code** — add it to the project's `.claude/settings.json`:
 
 ```json
 {
@@ -156,7 +173,22 @@ The person in the browser cannot see the agent's terminal, so a permission promp
 }
 ```
 
-The hook's own `timeout` is longer than the command's, so Claude Code does not cancel it while the person is still deciding.
+**Antigravity** — add it to the project's `.agents/hooks.json` (or run `agy --mode auto`):
+
+```json
+{
+  "polku-approval": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [{ "type": "command", "command": "npx polku permission-hook", "timeout": 310 }]
+      }
+    ]
+  }
+}
+```
+
+The hook's own `timeout` is longer than the command's, so the agent does not cancel it while the person is still deciding.
 
 ## CLI
 
@@ -176,9 +208,9 @@ polku summary [id]                           print a session's brief
 polku events [id] [--type <t>]               print raw events as JSON lines
 polku list                                   list sessions
 polku permission-hook [--port 4777] [--timeout 300]
-                                             Claude Code PermissionRequest hook answered in the widget
+                                             Claude Code PermissionRequest / Antigravity PreToolUse hook answered in the widget
 polku mcp                                    serve sessions as MCP tools over stdio
-polku init                                   install the Claude Code skill and the MCP server entry
+polku init                                   install the Polku skill (Claude Code & Antigravity) and the MCP server entry
 ```
 
 The commands that work with sessions take `--dir <path>` to use another workspace directory than .polku. `polku serve` also reads `POLKU_HOST` (the listen address), `POLKU_ORIGIN` (extra allowed origins, separated by commas) and `POLKU_PUBLISH_COMMAND` (the command the widget's Publish button runs). The CLI commands always reach the server at 127.0.0.1.
