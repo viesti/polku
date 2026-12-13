@@ -1,0 +1,25 @@
+;; Ports are chosen so that Monster Boss runs next to Mine Valley (3000/9630/4777) and
+;; Roboland (3100/9730/4877):
+;;   3200  the app, served by shadow-cljs's built-in dev server
+;;   9830  shadow-cljs server: live reload websocket and the shadow-cljs UI
+;;   9831  shadow-cljs nREPL
+;;   4977  the Polku ingest server (npm run polku)
+{:source-paths ["src/cljs" "../../packages/polku/src"]
+ :dependencies [[com.pitch/uix.core "1.4.9"]
+                [com.pitch/uix.dom "1.4.9"]]
+ :nrepl {:port 9831}
+ ;; Loopback only, so a reverse proxy or `tailscale serve` can forward to it
+ :http {:port 9830 :host "localhost"}
+ :dev-http {3200 {:root "resources/public" :host "localhost"}}
+ :builds
+ {:app
+  {:target     :browser
+   :output-dir "resources/public/js"
+   :asset-path "/js"
+   :modules    {:main {:init-fn monster-boss.app/init}}
+   ;; Behind a reverse proxy that forwards a path to port 4977, such as "/polku"
+   :closure-defines {monster-boss.app/polku-endpoint #shadow/env ["POLKU_ENDPOINT" ""]}
+   ;; Live reload connects to port 9830 on the page's host, over wss when the page is https.
+   ;; bin/shadow-watch replaces that address with SHADOW_DEVTOOLS_URL when it is set
+   :devtools   {:watch-dir             "resources/public"
+                :use-document-protocol true}}}}
