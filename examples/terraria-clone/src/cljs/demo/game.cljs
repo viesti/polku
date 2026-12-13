@@ -4007,10 +4007,16 @@
        :hp robber-hp :flash 0 :stolen 0 :flee 0 :knock 0
        :dir side :turn-in (+ 60 (rand-int 120)) :walked 0})))
 
+(defn- robber-fleeing?
+  "True while robber `r` is running away: either after stealing coins or once it has
+  been struck by the pickaxe."
+  [{:keys [flee hp]}]
+  (or (pos? flee) (< hp robber-hp)))
+
 (defn- step-robber
   "Moves robber `r` one frame. It wanders until the player comes within `robber-sight`,
-  then walks after the player; while `:flee` counts down it runs away instead. It hops
-  over steps and walls in its way."
+  then walks after the player; while fleeing (after stealing or after being hit once)
+  it runs away instead. It hops over steps and walls in its way."
   [tiles r player dt]
   (let [;; a robber caught inside the ground rises a tile at a time until it is free
         r (loop [r r n 0]
@@ -4018,15 +4024,16 @@
               (recur (assoc r :y (- (:y r) T) :vy 0) (inc n))
               r))
         {:keys [x y dir flee knock turn-in ground?]} r
+        fleeing? (robber-fleeing? r)
         dx (- (+ (:x player) (/ player-w 2)) (+ x (/ robber-w 2)))
         dy (- (:y player) y)
         chase? (and (< (js/Math.abs dx) robber-sight) (< (js/Math.abs dy) (* 8 T)))
         turn? (<= turn-in 0)
-        dir (cond (pos? flee) (if (neg? dx) 1 -1)
+        dir (cond fleeing? (if (neg? dx) 1 -1)
                   chase? (if (neg? dx) -1 1)
                   turn? (if (< (js/Math.random) 0.5) -1 1)
                   :else dir)
-        speed (cond (pos? flee) 2.6 chase? 1.6 :else 0.7)
+        speed (cond fleeing? 2.6 chase? 1.6 :else 0.7)
         vx (if (pos? knock) (* (:vx r) 0.9) (* dir speed))
         vy (min max-fall (+ (:vy r) (* gravity dt)))
         moved (-> r
@@ -4076,7 +4083,7 @@
                                 (or robbers []))
                     new (conj new))
           coins (or coins 0)
-          thief (some (fn [[i r]] (when (and (zero? (:flee r)) (touching? player r)) i))
+          thief (some (fn [[i r]] (when (and (not (robber-fleeing? r)) (touching? player r)) i))
                       (map-indexed vector robbers))
           n (min coins (+ robber-steal-min (rand-int (inc (- robber-steal-max robber-steal-min)))))]
       (cond-> (assoc st :robbers robbers :robber-in robber-in)
@@ -6078,7 +6085,7 @@
        (when (seen :robbers)
          ($ help-section {:title "Robbers"}
             ($ :li "Masked robbers come out only at night and run off at sunrise; one that touches you steals " robber-steal-min " to " robber-steal-max " coins and runs off")
-            ($ :li "Knock a robber out with " robber-hp " pickaxe hits to get back half of what it stole")))
+            ($ :li "Hit a robber with the pickaxe to send it running away; knock it out with " robber-hp " hits to get back half of what it stole")))
        (when (seen :drones)
          ($ help-section {:title "Drones and the spaceship"}
             ($ :li "Drones fly over the overworld and now and then land; break a landed drone with the pickaxe and a spaceship comes down somewhere nearby")
