@@ -10,6 +10,7 @@
       "Bash(grep *)",
       "Bash(tail *)",
       "mcp__polku",
+      "mcp__playwright",
       "mcp__chrome-devtools"
     ]
   }

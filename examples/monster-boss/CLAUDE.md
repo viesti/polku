@@ -21,6 +21,8 @@ The person watches the browser at http://localhost:3200 (or through a reverse pr
 
 ClojureScript and CSS reload on save. Write Tailwind classes as strings (`{:class "text-xl md:flex"}`) so the Tailwind scanner finds them. A compile error leaves the old page in place, so confirm the build after saving: `grep '\[cljs\]' .dev.log | tail -3` should end with `Build completed` and no warnings.
 
+For visual changes, verify the rendered canvas in a headless browser via Playwright MCP (or Playwright CLI) against http://localhost:3200 to inspect screenshots and confirm there are no runtime console errors.
+
 Commands that name a path outside this directory as an argument, even `curl -o /dev/null`, stop for a permission prompt that the person in the browser cannot see, so keep files and output inside this directory. Redirections such as `2>/dev/null` are fine.
 
 ## Conventions

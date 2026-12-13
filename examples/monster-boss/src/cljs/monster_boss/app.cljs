@@ -19,7 +19,7 @@
      ($ world {:key reload})
      ($ :div {:class "pointer-events-none absolute left-4 top-4 rounded-lg border border-slate-700/70 bg-slate-950/75 px-4 py-2.5 text-slate-100 shadow-lg backdrop-blur-xs"}
         ($ :h1 {:class "text-lg font-bold tracking-wide text-lime-300"} "Monster Boss")
-        ($ :p {:class "mt-0.5 text-xs text-slate-300"} "← → Kävele  •  ↓ Kyykisty / hiivi  •  ↑ Hyppää"))))
+        ($ :p {:class "mt-0.5 text-xs text-slate-300"} "← → Kävele  •  ↓ Kyykisty / hiivi  •  ↑ Hyppää / nappaa & heitä"))))
 
 ;; Polku server URL, set from POLKU_ENDPOINT in shadow-cljs.edn
 (goog-define polku-endpoint "")

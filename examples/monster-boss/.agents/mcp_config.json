@@ -7,6 +7,18 @@
         "polku",
         "mcp"
       ]
+    },
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "--no-install",
+        "playwright-mcp",
+        "--headless",
+        "--browser",
+        "chromium",
+        "--output-dir",
+        ".playwright-mcp"
+      ]
     }
   }
 }
