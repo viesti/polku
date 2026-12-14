@@ -29,6 +29,14 @@
 (def ^:private throw-vy -145.0)
 (def ^:private throw-gravity 500.0)
 
+(def ^:private call-duration 3.2)
+(def ^:private police-response-delay 2.6)
+(def ^:private officer-walk-speed 44.0)
+(def ^:private officer-aim-time 0.75)
+(def ^:private dart-speed 165.0)
+(def ^:private dart-y (- ground-y 27))
+(def ^:private sleep-reset-duration 1.8)
+
 ;; ---------------------------------------------------------------------------
 ;; Deterministic pseudo-random helpers
 
@@ -350,22 +358,27 @@
               span   (rand-range (+ idx 5000) 90 180)
               lo     (max (+ min-x 8) (- x span))
               hi     (min (- max-x 8) (+ x span))]
-          #js {:id          idx
-               :x           x
-               :y           ground-y
-               :vx          (* dir person-walk-speed)
-               :vy          0
-               :facing      dir
-               :state       "walk"
-               :patrol-lo   lo
-               :patrol-hi   hi
-               :walk-phase  (* idx 1.3)
-               :startled    0
-               :flee-timer  0
-               :dazed-timer 0
-               :pause-timer 0
-               :can-hit     false
-               :outfit      outfit}))
+          #js {:id            idx
+               :kind          "person"
+               :x             x
+               :y             ground-y
+               :vx            (* dir person-walk-speed)
+               :vy            0
+               :facing        dir
+               :state         "walk"
+               :patrol_lo     lo
+               :patrol_hi     hi
+               :walk_phase    (* idx 1.3)
+               :startled      0
+               :flee_timer    0
+               :dazed_timer   0
+               :pause_timer   0
+               :can_hit       false
+               :seen_monster  false
+               :called_police false
+               :call_timer    0
+               :call_cooldown 0
+               :outfit        outfit}))
       xs))))
 
 (defn- draw-exclamation! [^js ctx x y]
@@ -382,6 +395,28 @@
     (rect! ctx x       (- hy 8) 1 7 "#b8f26b")
     (rect! ctx (- x 1) (- hy 7) 3 1 "#b8f26b")
     (rect! ctx (- x 2) (- hy 6) 5 1 "#b8f26b")))
+
+(defn- draw-phone-bubble! [^js ctx x y progress t]
+  (let [pulse (if (< (mod t 0.4) 0.2) "#ff4d6d" "#4da6ff")
+        w     15
+        h     13
+        bx    (- x 7)
+        by    (- y 15)]
+    ;; Bubble background + border
+    (rect! ctx bx by w h "#141926")
+    (rect! ctx (+ bx 1) (+ by 1) (- w 2) (- h 2) "#232d45")
+    ;; Pixel phone handset
+    (rect! ctx (+ bx 3) (+ by 3) 3 7 "#52e5ff")
+    (rect! ctx (+ bx 4) (+ by 4) 1 4 "#d4faff")
+    ;; Animated signal waves
+    (rect! ctx (+ bx 8) (+ by 5) 1 3 pulse)
+    (when (< (mod t 0.5) 0.35)
+      (rect! ctx (+ bx 10) (+ by 4) 1 5 pulse))
+    (when (< (mod t 0.5) 0.22)
+      (rect! ctx (+ bx 12) (+ by 3) 1 7 pulse))
+    ;; Progress bar at bottom of bubble
+    (rect! ctx (+ bx 1) (+ by h -2) (- w 2) 1 "#10141f")
+    (rect! ctx (+ bx 1) (+ by h -2) (js/Math.round (* (- w 2) (max 0 (min 1 progress)))) 1 pulse)))
 
 (defn- draw-person!
   [^js ctx ^js p cam-x vw t grabbable?]
@@ -505,19 +540,271 @@
             (rect! ctx 2 -26 1 2 "#1b1e26")
             (when fleeing
               (rect! ctx 2 -23 2 2 "#3a1e1e"))
-            ;; Front arm
-            (if fleeing
+            ;; Front arm (holding glowing phone to ear when calling)
+            (cond
+              (= st "calling")
+              (do (rect! ctx 0 -22 3 5 coat)
+                  (rect! ctx 2 -25 2 3 skin)
+                  (rect! ctx 3 -27 2 4 "#202736")
+                  (rect! ctx 4 -26 1 2 "#66f2ff"))
+
+              fleeing
               (do (rect! ctx -4 -26 2 6 coat)
                   (rect! ctx -5 -29 2 3 skin))
+
+              :else
               (do (rect! ctx (+ -2 (quot swing 2)) -18 3 6 coat)
                   (rect! ctx (+ -2 (quot swing 2)) -12 2 2 skin)))
             (.restore ctx)
+            ;; Calling phone bubble with progress
+            (when (= st "calling")
+              (let [prog (- 1 (/ (.-call-timer p) call-duration))]
+                (draw-phone-bubble! ctx px (- py 34) prog t)))
             ;; Startled exclamation mark
-            (when (> (.-startled p) 0)
+            (when (and (not= st "calling") (> (.-startled p) 0))
               (draw-exclamation! ctx px (- py 35)))
             ;; Subtle grab prompt when zombie is right beside them
             (when grabbable?
-              (draw-grab-hint! ctx px (- py (if (> (.-startled p) 0) 48 35)) t))))))))
+              (draw-grab-hint! ctx px (- py (cond
+                                              (= st "calling") 51
+                                              (> (.-startled p) 0) 48
+                                              :else 35)) t))))))))
+
+;; ---------------------------------------------------------------------------
+;; Police car, officers & tranquilizer darts
+
+(defn- draw-police-car! [^js ctx ^js car cam-x vw t]
+  (let [cx (js/Math.floor (- (.-x car) cam-x))
+        cy (+ ground-y 26)]
+    (when (and (> cx -80) (< cx (+ vw 80)))
+      (let [dir   (.-dir car)
+            flash (< (mod t 0.36) 0.18)
+            red?  flash
+            spin  (js/Math.floor (mod (.-wheel car) 2))]
+        ;; Ground shadow under car
+        (rect! ctx (- cx 30) (+ cy -2) 60 4 "rgba(8, 10, 16, 0.5)")
+        (.save ctx)
+        (.translate ctx cx cy)
+        (when (neg? dir) (.scale ctx -1 1))
+        ;; Main lower body (white/navy police cruiser)
+        (rect! ctx -28 -12 56 9 "#dde4f0")
+        (rect! ctx -28 -6  56 3 "#1b2e52")
+        (rect! ctx -26 -10 12 2 "#2e64b8")
+        (rect! ctx -6  -10 16 2 "#2e64b8")
+        ;; Cabin / roof + windows
+        (rect! ctx -16 -20 30 9 "#1b2e52")
+        (rect! ctx -14 -19 26 2 "#dde4f0")
+        (rect! ctx -13 -17 10 5 "#6b92b8")
+        (rect! ctx 0   -17 11 5 "#8ab8de")
+        ;; Headlight & taillight
+        (rect! ctx 26  -11 2  4 "#fff1a8")
+        (rect! ctx 28  -12 18 7 "rgba(255, 244, 178, 0.12)")
+        (rect! ctx -28 -11 2  3 "#e04848")
+        ;; Lightbar on roof (alternating red/blue siren flash)
+        (rect! ctx -6  -23 10 3 "#232a38")
+        (rect! ctx -5  -23 4  3 (if red? "#ff3b5c" "#6e1c2b"))
+        (rect! ctx 0   -23 4  3 (if red? "#1d386e" "#3da6ff"))
+        ;; Siren glow halo
+        (if red?
+          (rect! ctx -13 -30 20 14 "rgba(255, 59, 92, 0.18)")
+          (rect! ctx -6  -30 20 14 "rgba(61, 166, 255, 0.2)"))
+        ;; Wheels
+        (doseq [wx [-18 16]]
+          (rect! ctx (- wx 4) -6 8 6 "#14171f")
+          (rect! ctx (- wx 2) -4 4 3 "#7c8699")
+          (rect! ctx (- wx (if (zero? spin) 1 0)) -4 1 3 "#cfd6e3"))
+        (.restore ctx)))))
+
+(defn- draw-officer! [^js ctx ^js o cam-x vw t grabbable?]
+  (let [px (js/Math.floor (- (.-x o) cam-x))
+        py (js/Math.floor (.-y o))]
+    (when (and (> px -30) (< px (+ vw 30)))
+      (let [st     (.-state o)
+            facing (.-facing o)]
+        ;; Ground shadow (except while carried overhead)
+        (when (not= st "carried")
+          (let [dist-above (max 0 (- ground-y py))
+                sw (if (= st "dazed") 22 (max 6 (- 14 (js/Math.floor (* dist-above 0.12)))))]
+            (rect! ctx (- px (quot sw 2)) (+ ground-y 1) sw 2 "rgba(10, 12, 18, 0.4)")))
+
+        (case st
+          "dazed"
+          ;; Sprawled flat on the sidewalk in police uniform with orbiting stars
+          (do
+            (.save ctx)
+            (.translate ctx px py)
+            (when (neg? facing) (.scale ctx -1 1))
+            ;; Boots & steel-blue uniform legs
+            (rect! ctx -13 -5 3 3 "#1b1f29")
+            (rect! ctx -10 -5 8 2 "#385078")
+            (rect! ctx -13 -3 4 3 "#232836")
+            (rect! ctx -9  -3 7 3 "#5477b0")
+            ;; Navy jacket + light-blue stripe + gold badge
+            (rect! ctx -2  -6 9 6 "#1f345c")
+            (rect! ctx 0   -6 3 6 "#63a4de")
+            (rect! ctx 3   -5 2 2 "#f5d259")
+            ;; Arm flopped out
+            (rect! ctx 2   -2 5 2 "#c99874")
+            ;; Head & peaked cap resting on ground
+            (rect! ctx 7   -7 7 7 "#e8ba96")
+            (rect! ctx 10  -9 5 4 "#162542")
+            (rect! ctx 12  -8 1 2 "#f5d259")
+            (rect! ctx 11  -4 2 1 "#1b1e26")
+            (.restore ctx)
+            ;; Three orbiting yellow pixel stars above head
+            (let [hx (+ px (* facing 10))
+                  hy (- py 12)]
+              (dotimes [i 3]
+                (let [a (+ (* t 4.8) (* i (/ (* 2 js/Math.PI) 3)))
+                      sx (+ hx (js/Math.round (* 7 (js/Math.cos a))))
+                      sy (+ hy (js/Math.round (* 2.5 (js/Math.sin a))))]
+                  (rect! ctx sx sy 2 2 "#ffe96b")
+                  (rect! ctx (+ sx 1) (- sy 1) 1 1 "#fff7b8"))))
+            (when grabbable?
+              (draw-grab-hint! ctx px (- py 17) t)))
+
+          ("carried" "thrown")
+          ;; Horizontal struggling / tumbling pose in uniform & cap
+          (let [kick (js/Math.round (* (js/Math.sin (* t 18)) 2))]
+            (.save ctx)
+            (.translate ctx px py)
+            (when (neg? facing) (.scale ctx -1 1))
+            ;; Kicking legs
+            (rect! ctx -11 (+ -5 kick) 7 3 "#385078")
+            (rect! ctx -13 (+ -5 kick) 3 3 "#1b1f29")
+            (rect! ctx -10 (- -2 kick) 6 3 "#5477b0")
+            (rect! ctx -12 (- -2 kick) 3 3 "#232836")
+            ;; Navy uniform torso
+            (rect! ctx -4 -6 10 6 "#1f345c")
+            (rect! ctx -1 -6 2  6 "#63a4de")
+            (rect! ctx 2  -5 2  2 "#f5d259")
+            ;; Flailing arms
+            (rect! ctx 1  (+ -9 (quot kick 2)) 3 4 "#e8ba96")
+            (rect! ctx -2 (- -9 (quot kick 2)) 3 4 "#c99874")
+            ;; Head & peaked cap with panicked open mouth
+            (rect! ctx 6  -7 7 7 "#e8ba96")
+            (rect! ctx 8  -9 6 3 "#162542")
+            (rect! ctx 11 -8 2 1 "#f5d259")
+            (rect! ctx 10 -4 1 1 "#1b1e26")
+            (rect! ctx 10 -2 2 2 "#2b1c1c")
+            (.restore ctx))
+
+          ;; Default: "move", "aim", or "cooldown"
+          (let [aiming?  (= st "aim")
+                phase    (.-walk-phase o)
+                moving   (> (js/Math.abs phase) 0.001)
+                stride   (if moving (js/Math.sin phase) 0)
+                swing    (if moving (js/Math.round (* stride 3.2)) 0)
+                front-x  (if moving (+ -1 swing) 1)
+                back-x   (if moving (- -2 swing) -4)
+                front-ly (if (and moving (> stride 0.2)) -1 0)
+                back-ly  (if (and moving (< stride -0.2)) -1 0)
+                bob      (if (and moving (> (js/Math.abs stride) 0.55)) -1 0)]
+            (.save ctx)
+            (.translate ctx px (+ py bob))
+            (when (neg? facing) (.scale ctx -1 1))
+            ;; Back leg (high-contrast steel-blue uniform trousers + boot)
+            (rect! ctx (js/Math.round (/ (+ -2 back-x) 2)) -10 3 5 "#385078")
+            (rect! ctx back-x (+ -6 back-ly) 3 4 "#385078")
+            (rect! ctx back-x (+ -2 back-ly) 4 2 "#1b1f29")
+            (rect! ctx back-x (+ -1 back-ly) 4 1 "#9ca6b8")
+            ;; Front leg
+            (rect! ctx (js/Math.round (/ (+ 0 front-x) 2)) -10 3 5 "#5477b0")
+            (rect! ctx front-x (+ -6 front-ly) 3 4 "#5477b0")
+            (rect! ctx front-x (+ -2 front-ly) 4 2 "#232836")
+            (rect! ctx front-x (+ -1 front-ly) 4 1 "#cfd7e6")
+            ;; Navy police jacket + light-blue stripe + gold badge
+            (rect! ctx -4 -21 9 12 "#1f345c")
+            (rect! ctx -4 -21 3 12 "#142340")
+            (rect! ctx -4 -14 9 2  "#63a4de")
+            (rect! ctx 2  -18 2 2  "#f5d259")
+            ;; Head & face
+            (rect! ctx -1 -23 3 2 "#c99874")
+            (rect! ctx -3 -30 7 7 "#e8ba96")
+            (rect! ctx -3 -30 2 7 "#c99874")
+            (rect! ctx 2  -27 1 2 "#1b1e26")
+            ;; Peaked police cap with gold emblem
+            (rect! ctx -4 -33 9 3 "#162542")
+            (rect! ctx -3 -34 7 1 "#263f6e")
+            (rect! ctx 2  -31 4 1 "#0f1829")
+            (rect! ctx 1  -33 2 1 "#f5d259")
+            ;; Arms + tranquilizer rifle (raised to dart height y=-27 when aiming!)
+            (let [ry (if aiming? -27 -18)]
+              (rect! ctx -2 (+ ry 1) 6 3 "#1f345c")
+              (rect! ctx 3  (+ ry 1) 3 2 "#e8ba96")
+              ;; Rifle stock, barrel, and glowing cyan tranquilizer chamber
+              (rect! ctx 0  ry       13 2 "#262c38")
+              (rect! ctx 4  (- ry 1) 4  2 "#4ef2ff")
+              (rect! ctx 12 ry       3  1 "#8d99ad")
+              ;; Aiming telegraph glint at muzzle
+              (when aiming?
+                (let [blink (< (mod t 0.2) 0.1)]
+                  (rect! ctx 15 (- ry 1) 3 3 (if blink "#ff4f7a" "#4ef2ff"))
+                  (rect! ctx 16 ry       1 1 "#ffffff"))))
+            (.restore ctx)
+            (when grabbable?
+              (draw-grab-hint! ctx px (- py 38) t))))))))
+
+(defn- draw-darts! [^js ctx ^js darts cam-x vw]
+  (dotimes [i (.-length darts)]
+    (let [^js d (aget darts i)
+          dx    (js/Math.floor (- (.-x d) cam-x))
+          dy    (js/Math.floor (.-y d))
+          dir   (.-dir d)]
+      (when (and (> dx -20) (< dx (+ vw 20)))
+        ;; Motion trail behind dart
+        (rect! ctx (- dx (* dir 7)) dy 6 1 "rgba(78, 242, 255, 0.45)")
+        ;; Magenta feathered tail
+        (rect! ctx (- dx (* dir 4)) (- dy 1) 2 3 "#ff5ea8")
+        ;; Glowing cyan tranquilizer tube
+        (rect! ctx (- dx (* dir 2)) dy 4 1 "#4ef2ff")
+        ;; Silver needle tip
+        (rect! ctx (+ dx (* dir 2)) dy 2 1 "#eef6ff")))))
+
+(defn- draw-pixel-z! [^js ctx x y scale color]
+  (let [s scale]
+    (rect! ctx x y (* 4 s) s color)
+    (rect! ctx (+ x (* 2 s)) (+ y s) s s color)
+    (rect! ctx (+ x s) (+ y (* 2 s)) s s color)
+    (rect! ctx x (+ y (* 3 s)) (* 4 s) s color)))
+
+(defn- draw-sleeping-zombie! [^js ctx px py facing t]
+  (let [skin      "#73ab59"
+        skin-dark "#4f7d3c"
+        hair      "#24292e"
+        coat      "#39445c"
+        coat-dark "#273042"
+        pants     "#2c313d"
+        boot      "#1b1d24"]
+    ;; Ground shadow
+    (rect! ctx (- px 16) (+ ground-y 1) 32 3 "rgba(10, 12, 18, 0.45)")
+    (.save ctx)
+    (.translate ctx (js/Math.floor px) (js/Math.floor py))
+    (when (neg? facing) (.scale ctx -1 1))
+    ;; Legs stretched flat
+    (rect! ctx -16 -4 5 4 boot)
+    (rect! ctx -11 -5 9 5 pants)
+    (rect! ctx -7  -5 2 2 skin)
+    ;; Torso lying flat
+    (rect! ctx -2  -7 11 7 coat)
+    (rect! ctx 0   -7 5 3 coat-dark)
+    ;; Tranquilizer dart sticking out of shoulder
+    (rect! ctx 3   -11 2 4 "#4ef2ff")
+    (rect! ctx 2   -12 4 2 "#ff5ea8")
+    ;; Arm flopped down
+    (rect! ctx 1   -2 6 2 skin-dark)
+    ;; Head resting peacefully on sidewalk with closed eye
+    (rect! ctx 9   -9 9 9 skin)
+    (rect! ctx 9   -9 3 3 skin-dark)
+    (rect! ctx 14  -10 5 4 hair)
+    (rect! ctx 13  -5 3 1 "#1b2419")
+    (.restore ctx)
+    ;; Floating cyan/white Zzz rising above head
+    (dotimes [i 3]
+      (let [cycle (mod (+ (* t 0.9) (* i 0.33)) 1.0)
+            zx    (+ px (* facing 12) (js/Math.round (* 5 (js/Math.sin (+ (* t 3) i)))))
+            zy    (- py 15 (js/Math.round (* cycle 22)))]
+        (draw-pixel-z! ctx zx zy 1 (if (even? i) "#b8f7ff" "#ffffff"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Zombie pixel sprite
@@ -705,20 +992,121 @@
 ;; ---------------------------------------------------------------------------
 ;; Pedestrian AI & physics
 
-(defn- nearest-grabbable [^js people zx zy]
+(defn- grabbable-state? [^js actor]
+  (let [st (.-state actor)]
+    (if (= (.-kind actor) "officer")
+      (or (= st "move") (= st "aim") (= st "cooldown") (= st "dazed"))
+      (or (= st "walk") (= st "flee") (= st "dazed") (= st "calling")))))
+
+(defn- nearest-grabbable [^js people ^js officers zx zy]
+  (let [scan (fn [^js arr best best-d]
+               (let [n (.-length arr)]
+                 (loop [i 0 b best bd best-d]
+                   (if (= i n)
+                     [b bd]
+                     (let [^js a (aget arr i)]
+                       (if (grabbable-state? a)
+                         (let [dx (js/Math.abs (- (.-x a) zx))
+                               dy (js/Math.abs (- (.-y a) zy))]
+                           (if (and (<= dx grab-range-x) (<= dy grab-range-y) (< dx bd))
+                             (recur (inc i) a dx)
+                             (recur (inc i) b bd)))
+                         (recur (inc i) b bd)))))))
+        [b1 d1] (scan people nil 1e9)
+        [b2 _]  (scan officers b1 d1)]
+    b2))
+
+(defn- hittable-state? [^js actor]
+  (let [st (.-state actor)]
+    (if (= (.-kind actor) "officer")
+      (or (= st "move") (= st "aim") (= st "cooldown"))
+      (or (= st "walk") (= st "flee") (= st "calling")))))
+
+(defn- check-throw-collision!
+  "Checks if thrown actor `p` collides with any standing/moving citizen or police officer."
+  [^js state ^js p vx vy ny]
+  (when (and (.-can-hit p)
+             (>= ny (- ground-y 44))
+             (<= ny (+ ground-y 4)))
+    (let [check-group
+          (fn [^js arr]
+            (let [n (.-length arr)]
+              (loop [j 0]
+                (when (< j n)
+                  (let [^js q (aget arr j)]
+                    (if (and (not (identical? p q))
+                             (hittable-state? q)
+                             (<= (js/Math.abs (- (.-x p) (.-x q))) 16))
+                      (let [impact-dir (if (zero? vx) (.-facing p) (if (pos? vx) 1 -1))]
+                        (set! (.-can-hit p) false)
+                        (set! (.-vx p) (* -0.22 vx))
+                        (set! (.-vy p) (min vy -45))
+                        (set! (.-state q) "thrown")
+                        (set! (.-can-hit q) false)
+                        (set! (.-x q) (-> (+ (.-x q) (* impact-dir 4)) (max min-x) (min max-x)))
+                        (set! (.-y q) (- ground-y 4))
+                        (set! (.-vx q) (* impact-dir 72))
+                        (set! (.-vy q) -95)
+                        (set! (.-facing q) (- impact-dir))
+                        (when (= (.-kind q) "person")
+                          (set! (.-seen-monster q) true)
+                          (set! (.-startled q) 0))
+                        (spawn-impact! state (/ (+ (.-x p) (.-x q)) 2) (- ground-y 16))
+                        true)
+                      (recur (inc j))))))))]
+      (or (check-group (.-people state))
+          (check-group (.-officers state))))))
+
+(defn- spawn-sleep-sparks! [^js state x y]
+  (dotimes [i 10]
+    (let [angle (* i (/ (* 2 js/Math.PI) 10))
+          spd   (+ 22 (* (js/Math.random) 34))]
+      (.push (.-particles state)
+             #js {:x     x
+                  :y     y
+                  :vx    (* (js/Math.cos angle) spd)
+                  :vy    (- (* (js/Math.sin angle) spd) 10)
+                  :life  (+ 0.35 (* (js/Math.random) 0.25))
+                  :age   0
+                  :rgb   (if (even? i) "78, 242, 255" "255, 130, 195")
+                  :alpha 0.95
+                  :size  2}))))
+
+(defn- dispatch-police! [^js state call-x]
+  (when (and (<= (.-police-eta state) 0)
+             (< (.-length (.-officers state)) 2))
+    (set! (.-police-eta state) police-response-delay)
+    (set! (.-call-spot state) call-x)
+    (when-not (= (.-police-alert state) "arrived")
+      (set! (.-police-alert state) "dispatched"))))
+
+(defn- anyone-calling? [^js people]
   (let [n (.-length people)]
-    (loop [i 0 best nil best-d 1e9]
-      (if (= i n)
-        best
-        (let [^js p (aget people i)
-              st    (.-state p)]
-          (if (or (= st "walk") (= st "flee") (= st "dazed"))
-            (let [dx (js/Math.abs (- (.-x p) zx))
-                  dy (js/Math.abs (- (.-y p) zy))]
-              (if (and (<= dx grab-range-x) (<= dy grab-range-y) (< dx best-d))
-                (recur (inc i) p dx)
-                (recur (inc i) best best-d)))
-            (recur (inc i) best best-d)))))))
+    (loop [i 0]
+      (cond
+        (= i n) false
+        (= (.-state (aget people i)) "calling") true
+        :else (recur (inc i))))))
+
+(defn- maybe-start-call! [^js state ^js people ^js p adx]
+  (when (and (.-seen-monster p)
+             (not (.-called-police p))
+             (<= (.-call-cooldown p) 0)
+             (<= (.-police-eta state) 0)
+             (< (.-length (.-officers state)) 2)
+             (not (anyone-calling? people))
+             (>= adx 135)
+             (<= adx 260))
+    (if (< (js/Math.random) 0.25)
+      (do
+        (set! (.-state p) "calling")
+        (set! (.-call-timer p) call-duration)
+        (set! (.-walk-phase p) 0)
+        (set! (.-startled p) 0)
+        true)
+      (do
+        (set! (.-call-cooldown p) 9.0)
+        false))))
 
 (defn- update-people! [^js state ^js people dt]
   (let [zx        (.-x state)
@@ -733,12 +1121,34 @@
             adx   (js/Math.abs dx)]
         (when (> (.-startled p) 0)
           (set! (.-startled p) (max 0 (- (.-startled p) dt))))
+        (when (> (.-call-cooldown p) 0)
+          (set! (.-call-cooldown p) (max 0 (- (.-call-cooldown p) dt))))
         (case st
           "carried"
           (do
+            (set! (.-seen-monster p) true)
             (set! (.-x p) zx)
             (set! (.-y p) (- zy (if crouching 26 36)))
             (set! (.-facing p) (.-facing state)))
+
+          "calling"
+          (if (< adx 44)
+            ;; Zombie closed in — interrupt the call and flee!
+            (let [away (if (>= dx 0) 1 -1)]
+              (set! (.-state p) "flee")
+              (set! (.-facing p) away)
+              (set! (.-startled p) 0.6)
+              (set! (.-flee-timer p) 1.6)
+              (set! (.-call-cooldown p) 6.0))
+            (let [rem (- (.-call-timer p) dt)]
+              (set! (.-call-timer p) rem)
+              (set! (.-walk-phase p) 0)
+              (when (<= rem 0)
+                (set! (.-called-police p) true)
+                (set! (.-state p) "flee")
+                (set! (.-facing p) (if (>= dx 0) 1 -1))
+                (set! (.-flee-timer p) 1.8)
+                (dispatch-police! state (.-x p)))))
 
           "thrown"
           (let [vx (.-vx p)
@@ -750,32 +1160,8 @@
               (< nx min-x) (do (set! (.-x p) min-x) (set! (.-vx p) (* -0.4 vx)))
               (> nx max-x) (do (set! (.-x p) max-x) (set! (.-vx p) (* -0.4 vx)))
               :else        (set! (.-x p) nx))
-            ;; Check collision with other standing/running citizens
-            (when (and (.-can-hit p)
-                       (>= ny (- ground-y 44))
-                       (<= ny (+ ground-y 4)))
-              (loop [j 0]
-                (when (< j n)
-                  (let [^js q (aget people j)
-                        qst   (.-state q)]
-                    (if (and (not (identical? p q))
-                             (or (= qst "walk") (= qst "flee"))
-                             (<= (js/Math.abs (- (.-x p) (.-x q))) 16))
-                      (let [impact-dir (if (zero? vx) (.-facing p) (if (pos? vx) 1 -1))]
-                        (set! (.-can-hit p) false)
-                        (set! (.-vx p) (* -0.22 vx))
-                        (set! (.-vy p) (min vy -45))
-                        ;; Knock the hit citizen slightly backward and daze them on landing
-                        (set! (.-state q) "thrown")
-                        (set! (.-can-hit q) false)
-                        (set! (.-x q) (-> (+ (.-x q) (* impact-dir 4)) (max min-x) (min max-x)))
-                        (set! (.-y q) (- ground-y 4))
-                        (set! (.-vx q) (* impact-dir 72))
-                        (set! (.-vy q) -95)
-                        (set! (.-facing q) (- impact-dir))
-                        (set! (.-startled q) 0)
-                        (spawn-impact! state (/ (+ (.-x p) (.-x q)) 2) (- ground-y 16)))
-                      (recur (inc j)))))))
+            ;; Check collision with other standing/running/calling citizens or police officers
+            (check-throw-collision! state p vx vy ny)
             (if (>= ny ground-y)
               (do
                 (set! (.-y p) ground-y)
@@ -794,6 +1180,7 @@
               (if (< adx scare-dist-stand)
                 (let [away (if (>= dx 0) 1 -1)]
                   (set! (.-state p) "flee")
+                  (set! (.-seen-monster p) true)
                   (set! (.-facing p) away)
                   (set! (.-startled p) 0.6)
                   (set! (.-flee-timer p) 1.5))
@@ -802,51 +1189,255 @@
                   (set! (.-vx p) (* (.-facing p) person-walk-speed))))))
 
           "flee"
-          (let [away  (if (>= dx 0) 1 -1)
-                at-edge (or (and (neg? away) (<= (.-x p) (+ min-x 2)))
-                            (and (pos? away) (>= (.-x p) (- max-x 2))))
-                speed (if at-edge 0 (* away person-flee-speed))
-                nx    (-> (+ (.-x p) (* speed dt)) (max min-x) (min max-x))]
-            (set! (.-facing p) away)
-            (set! (.-x p) nx)
-            (set! (.-y p) ground-y)
-            (set! (.-walk-phase p)
-                  (if at-edge 0 (+ (.-walk-phase p) (* dt 14.0))))
-            (set! (.-flee-timer p) (max 0 (- (.-flee-timer p) dt)))
-            (when (and (> adx calm-dist) (<= (.-flee-timer p) 0))
-              (set! (.-state p) "walk")
-              (set! (.-patrol-lo p) (max (+ min-x 8) (- nx 120)))
-              (set! (.-patrol-hi p) (min (- max-x 8) (+ nx 120)))
-              (set! (.-vx p) (* (.-facing p) person-walk-speed))))
+          (if-not (maybe-start-call! state people p adx)
+            (let [away  (if (>= dx 0) 1 -1)
+                  at-edge (or (and (neg? away) (<= (.-x p) (+ min-x 2)))
+                              (and (pos? away) (>= (.-x p) (- max-x 2))))
+                  speed (if at-edge 0 (* away person-flee-speed))
+                  nx    (-> (+ (.-x p) (* speed dt)) (max min-x) (min max-x))]
+              (set! (.-facing p) away)
+              (set! (.-x p) nx)
+              (set! (.-y p) ground-y)
+              (set! (.-walk-phase p)
+                    (if at-edge 0 (+ (.-walk-phase p) (* dt 14.0))))
+              (set! (.-flee-timer p) (max 0 (- (.-flee-timer p) dt)))
+              (when (and (> adx calm-dist) (<= (.-flee-timer p) 0))
+                (set! (.-state p) "walk")
+                (set! (.-patrol-lo p) (max (+ min-x 8) (- nx 120)))
+                (set! (.-patrol-hi p) (min (- max-x 8) (+ nx 120)))
+                (set! (.-vx p) (* (.-facing p) person-walk-speed)))))
 
           ;; Default: "walk"
           (if (< adx scare-d)
             (let [away (if (>= dx 0) 1 -1)]
               (set! (.-state p) "flee")
+              (set! (.-seen-monster p) true)
               (set! (.-facing p) away)
               (set! (.-startled p) 0.75)
               (set! (.-flee-timer p) 1.6))
-            (let [pause (.-pause-timer p)]
-              (if (> pause 0)
-                (do
-                  (set! (.-pause-timer p) (- pause dt))
-                  (set! (.-walk-phase p) 0))
-                (let [dir (.-facing p)
-                      nx  (+ (.-x p) (* dir person-walk-speed dt))]
-                  (cond
-                    (<= nx (.-patrol-lo p))
-                    (do (set! (.-x p) (.-patrol-lo p))
-                        (set! (.-facing p) 1)
-                        (set! (.-pause-timer p) 0.6))
+            (when-not (maybe-start-call! state people p adx)
+              (let [pause (.-pause-timer p)]
+                (if (> pause 0)
+                  (do
+                    (set! (.-pause-timer p) (- pause dt))
+                    (set! (.-walk-phase p) 0))
+                  (let [dir (.-facing p)
+                        nx  (+ (.-x p) (* dir person-walk-speed dt))]
+                    (cond
+                      (<= nx (.-patrol-lo p))
+                      (do (set! (.-x p) (.-patrol-lo p))
+                          (set! (.-facing p) 1)
+                          (set! (.-pause-timer p) 0.6))
 
-                    (>= nx (.-patrol-hi p))
-                    (do (set! (.-x p) (.-patrol-hi p))
-                        (set! (.-facing p) -1)
-                        (set! (.-pause-timer p) 0.6))
+                      (>= nx (.-patrol-hi p))
+                      (do (set! (.-x p) (.-patrol-hi p))
+                          (set! (.-facing p) -1)
+                          (set! (.-pause-timer p) 0.6))
 
-                    :else
-                    (do (set! (.-x p) nx)
-                        (set! (.-walk-phase p) (+ (.-walk-phase p) (* dt 6.5))))))))))))))
+                      :else
+                      (do (set! (.-x p) nx)
+                          (set! (.-walk-phase p) (+ (.-walk-phase p) (* dt 6.5)))))))))))))))
+
+;; ---------------------------------------------------------------------------
+;; Police AI & tranquilizer darts
+
+(defn- spawn-police-car! [^js state]
+  (let [zx     (.-x state)
+        cam-x  (.-cam-x state)
+        vw     (.-vw state)
+        from-r (< (- world-width zx) zx)
+        ;; Spawn off-screen on the side with more room, driving toward the zombie
+        dir    (if from-r 1 -1)
+        start  (if (pos? dir)
+                 (max 20 (- cam-x 70))
+                 (min (- world-width 20) (+ cam-x vw 70)))
+        stop-x (-> (if (pos? dir) (- zx 148) (+ zx 148))
+                   (max 95)
+                   (min (- world-width 95)))]
+    (.push (.-police-cars state)
+           #js {:x       start
+                :target  stop-x
+                :dir     dir
+                :parked  false
+                :spawned false
+                :wheel   0})
+    (set! (.-police-alert state) "arrived")))
+
+(defn- update-police! [^js state dt]
+  ;; Countdown pending police arrival
+  (when (> (.-police-eta state) 0)
+    (let [rem (- (.-police-eta state) dt)]
+      (set! (.-police-eta state) (max 0 rem))
+      (when (<= rem 0)
+        (spawn-police-car! state))))
+
+  ;; Update police cars
+  (let [^js cars     (.-police-cars state)
+        ^js officers (.-officers state)]
+    (dotimes [i (.-length cars)]
+      (let [^js car (aget cars i)]
+        (when-not (.-parked car)
+          (let [dx   (- (.-target car) (.-x car))
+                dist (js/Math.abs dx)]
+            (if (<= dist 3)
+              (do
+                (set! (.-x car) (.-target car))
+                (set! (.-parked car) true)
+                (when-not (.-spawned car)
+                  (set! (.-spawned car) true)
+                  (let [need (- 2 (.-length officers))]
+                    (dotimes [k (max 0 need)]
+                      (let [ox (-> (+ (.-x car) (if (zero? k) -12 14))
+                                   (max min-x)
+                                   (min max-x))]
+                        (.push officers
+                               #js {:kind        "officer"
+                                    :x           ox
+                                    :y           ground-y
+                                    :vx          0
+                                    :vy          0
+                                    :facing      (if (>= (- (.-x state) ox) 0) 1 -1)
+                                    :state       "move"
+                                    :timer       (+ 1.1 (* k 1.6))
+                                    :walk_phase  0
+                                    :pref_dist   (+ 96 (* k 34))
+                                    :dazed_timer 0
+                                    :can_hit     false}))))))
+              (let [dir   (if (pos? dx) 1 -1)
+                    speed (min 150 (max 42 (* dist 3.2)))]
+                (set! (.-dir car) dir)
+                (set! (.-x car) (+ (.-x car) (* dir speed dt)))
+                (set! (.-wheel car) (+ (.-wheel car) (* dt 16))))))))))
+
+  ;; Update officers
+  (let [^js officers (.-officers state)
+        ^js darts    (.-darts state)
+        zx           (.-x state)
+        zy           (.-y state)
+        crouching    (.-crouch state)
+        sleeping?    (> (.-sleeping state) 0)]
+    (dotimes [i (.-length officers)]
+      (let [^js o (aget officers i)
+            st    (.-state o)
+            dx    (- zx (.-x o))
+            adx   (js/Math.abs dx)
+            dir   (if (>= dx 0) 1 -1)]
+        (case st
+          "carried"
+          (do
+            (set! (.-x o) zx)
+            (set! (.-y o) (- zy (if crouching 26 36)))
+            (set! (.-facing o) (.-facing state)))
+
+          "thrown"
+          (let [vx (.-vx o)
+                vy (+ (.-vy o) (* throw-gravity dt))
+                nx (+ (.-x o) (* vx dt))
+                ny (+ (.-y o) (* vy dt))]
+            (set! (.-vy o) vy)
+            (cond
+              (< nx min-x) (do (set! (.-x o) min-x) (set! (.-vx o) (* -0.4 vx)))
+              (> nx max-x) (do (set! (.-x o) max-x) (set! (.-vx o) (* -0.4 vx)))
+              :else        (set! (.-x o) nx))
+            (check-throw-collision! state o vx vy ny)
+            (if (>= ny ground-y)
+              (do
+                (set! (.-y o) ground-y)
+                (set! (.-vx o) 0)
+                (set! (.-vy o) 0)
+                (set! (.-can-hit o) false)
+                (set! (.-state o) "dazed")
+                (set! (.-dazed-timer o) dazed-duration)
+                (spawn-dust! state (.-x o) ground-y 9))
+              (set! (.-y o) ny)))
+
+          "dazed"
+          (let [rem (- (.-dazed-timer o) dt)]
+            (set! (.-dazed-timer o) rem)
+            (when (<= rem 0)
+              (set! (.-state o) "cooldown")
+              (set! (.-timer o) 1.4)))
+
+          ;; Standing/active officer ("move", "aim", "cooldown")
+          (do
+            (set! (.-facing o) dir)
+            (if sleeping?
+              (do
+                (set! (.-state o) "move")
+                (set! (.-walk-phase o) 0))
+              (case st
+                "aim"
+                (let [rem (- (.-timer o) dt)]
+                  (set! (.-walk-phase o) 0)
+                  (set! (.-timer o) rem)
+                  (when (<= rem 0)
+                    (let [mx (+ (.-x o) (* dir 13))]
+                      (.push darts #js {:x mx :y dart-y :vx (* dir dart-speed) :dir dir :life 2.2})
+                      (spawn-dust! state mx dart-y 3))
+                    (set! (.-state o) "cooldown")
+                    (set! (.-timer o) (+ 3.2 (* (js/Math.random) 1.0)))))
+
+                ;; "move" or "cooldown"
+                (let [rem   (max 0 (- (.-timer o) dt))
+                      pref  (.-pref-dist o)
+                      mv    (cond
+                              (> adx (+ pref 22)) dir
+                              (< adx 56)          (- dir)
+                              :else               0)]
+                  (set! (.-timer o) rem)
+                  (if-not (zero? mv)
+                    (let [nx (-> (+ (.-x o) (* mv officer-walk-speed dt))
+                                 (max min-x)
+                                 (min max-x))]
+                      (set! (.-x o) nx)
+                      (set! (.-walk-phase o) (+ (.-walk-phase o) (* dt 8.5))))
+                    (set! (.-walk-phase o) 0))
+                  (when (and (<= rem 0) (<= adx 210) (>= adx 42))
+                    (set! (.-state o) "aim")
+                    (set! (.-timer o) officer-aim-time))))))))))
+
+  ;; Update tranquilizer darts & check zombie hit
+  (let [^js darts (.-darts state)
+        zx        (.-x state)
+        zy        (.-y state)
+        crouch?   (.-crouch state)
+        hit-top   (- zy (if crouch? 22 34))
+        hit-bot   (- zy 2)]
+    (loop [i (dec (.-length darts))]
+      (when (>= i 0)
+        (let [^js d (aget darts i)
+              nx    (+ (.-x d) (* (.-vx d) dt))
+              rem   (- (.-life d) dt)]
+          (set! (.-x d) nx)
+          (set! (.-life d) rem)
+          (cond
+            (and (<= (.-sleeping state) 0)
+                 (<= (js/Math.abs (- nx zx)) 8)
+                 (>= (.-y d) hit-top)
+                 (<= (.-y d) hit-bot))
+            (do
+              (.splice darts i 1)
+              (spawn-sleep-sparks! state zx (.-y d))
+              ;; Release any carried citizen or officer safely
+              (when-let [^js carried (.-carrying state)]
+                (set! (.-carrying state) nil)
+                (set! (.-y carried) ground-y)
+                (if (= (.-kind carried) "officer")
+                  (do (set! (.-state carried) "cooldown")
+                      (set! (.-timer carried) 1.5))
+                  (do (set! (.-state carried) "flee")
+                      (set! (.-flee-timer carried) 2.0))))
+              (set! (.-sleeping state) sleep-reset-duration)
+              (set! (.-vx state) 0)
+              (set! (.-vy state) 0)
+              (set! (.-y state) ground-y)
+              (set! (.-crouch state) false))
+
+            (or (<= rem 0) (< nx 0) (> nx world-width))
+            (.splice darts i 1)
+
+            :else nil))
+        (recur (dec i))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Game loop
@@ -860,225 +1451,305 @@
           (.-isContentEditable target)))))
 
 (defn start!
-  "Mounts the canvas game inside container. Returns a cleanup function."
-  [^js container]
-  (let [canvas    (js/document.createElement "canvas")
-        ctx       (.getContext canvas "2d")
-        stars     (generate-stars)
-        clouds    (generate-clouds)
-        skyline   (generate-distant-skyline)
-        buildings (generate-buildings)
-        props     (generate-props)
-        people    (generate-people)
-        keys-held #js {:left false :right false :down false :up false :up-pressed false}
-        state     #js {:x               (/ world-width 2)
-                       :y               ground-y
-                       :vx              0
-                       :vy              0
-                       :facing          1
-                       :crouch          false
-                       :carrying        nil
-                       :action-cooldown 0
-                       :on-ground       true
-                       :walk-phase      0
-                       :step-timer      0
-                       :squash          0
-                       :cam-x           (- (/ world-width 2) 200)
-                       :vw              426
-                       :t               0
-                       :last            nil
-                       :raf             nil
-                       :particles       #js []}
-        resize!   (fn []
-                    (let [w  (max 1 (.-clientWidth container))
-                          h  (max 1 (.-clientHeight container))
-                          vw (max 320 (js/Math.round (* virtual-height (/ w h))))]
-                      (set! (.-vw state) vw)
-                      (set! (.-width canvas) vw)
-                      (set! (.-height canvas) virtual-height)
-                      (set! (.-imageSmoothingEnabled ctx) false)))
-        on-keydown (fn [^js e]
-                     (when-not (typing-in-input? e)
-                       (case (.-key e)
-                         "ArrowLeft"  (do (.preventDefault e) (set! (.-left keys-held) true))
-                         "ArrowRight" (do (.preventDefault e) (set! (.-right keys-held) true))
-                         "ArrowDown"  (do (.preventDefault e) (set! (.-down keys-held) true))
-                         "ArrowUp"    (do (.preventDefault e)
-                                          (when-not (.-up keys-held)
-                                            (set! (.-up-pressed keys-held) true))
-                                          (set! (.-up keys-held) true))
-                         nil)))
-        on-keyup   (fn [^js e]
-                     (case (.-key e)
-                       "ArrowLeft"  (set! (.-left keys-held) false)
-                       "ArrowRight" (set! (.-right keys-held) false)
-                       "ArrowDown"  (set! (.-down keys-held) false)
-                       "ArrowUp"    (set! (.-up keys-held) false)
-                       nil))
-        on-blur    (fn []
-                     (set! (.-left keys-held) false)
-                     (set! (.-right keys-held) false)
-                     (set! (.-down keys-held) false)
-                     (set! (.-up keys-held) false)
-                     (set! (.-up-pressed keys-held) false))
-        frame      (fn frame [now]
-                     (let [dt (if (.-last state) (min 0.05 (/ (- now (.-last state)) 1000)) 0)
-                           _  (set! (.-last state) now)
-                           t  (+ (.-t state) dt)
-                           vw (.-vw state)
-                           up-pressed   (.-up-pressed keys-held)
-                           _            (set! (.-up-pressed keys-held) false)
-                           dir (+ (if (.-right keys-held) 1 0)
-                                  (if (.-left keys-held) -1 0))]
-                       (set! (.-t state) t)
-                       (when (> (.-action-cooldown state) 0)
-                         (set! (.-action-cooldown state) (max 0 (- (.-action-cooldown state) dt))))
-                       (when-not (zero? dir)
-                         (set! (.-facing state) dir))
+  "Mounts the canvas game inside container. Optional `on-hud!` receives {:police-alert :sleeping}
+  updates when status changes. Returns a cleanup function."
+  ([^js container] (start! container nil))
+  ([^js container on-hud!]
+   (let [canvas    (js/document.createElement "canvas")
+         ctx       (.getContext canvas "2d")
+         stars     (generate-stars)
+         clouds    (generate-clouds)
+         skyline   (generate-distant-skyline)
+         buildings (generate-buildings)
+         props     (generate-props)
+         keys-held #js {:left false :right false :down false :up false :up_pressed false}
+         state     #js {:x               (/ world-width 2)
+                        :y               ground-y
+                        :vx              0
+                        :vy              0
+                        :facing          1
+                        :crouch          false
+                        :carrying        nil
+                        :action_cooldown 0
+                        :on_ground       true
+                        :walk_phase      0
+                        :step_timer      0
+                        :squash          0
+                        :sleeping        0
+                        :people          (generate-people)
+                        :police_cars     #js []
+                        :officers        #js []
+                        :darts           #js []
+                        :police_eta      0
+                        :police_alert    nil
+                        :call_spot       (/ world-width 2)
+                        :last_hud_alert  nil
+                        :last_hud_sleep  false
+                        :cam_x           (- (/ world-width 2) 200)
+                        :vw              426
+                        :t               0
+                        :last            nil
+                        :raf             nil
+                        :particles       #js []}
+         sync-hud! (fn []
+                     (when on-hud!
+                       (let [alert  (.-police-alert state)
+                             sleep? (> (.-sleeping state) 0)]
+                         (when (or (not= alert (.-last-hud-alert state))
+                                   (not= sleep? (.-last-hud-sleep state)))
+                           (set! (.-last-hud-alert state) alert)
+                           (set! (.-last-hud-sleep state) sleep?)
+                           (on-hud! {:police-alert alert :sleeping sleep?})))))
+         reset-game! (fn []
+                       (set! (.-x state) (/ world-width 2))
+                       (set! (.-y state) ground-y)
+                       (set! (.-vx state) 0)
+                       (set! (.-vy state) 0)
+                       (set! (.-facing state) 1)
+                       (set! (.-crouch state) false)
+                       (set! (.-carrying state) nil)
+                       (set! (.-action-cooldown state) 0)
+                       (set! (.-on-ground state) true)
+                       (set! (.-walk-phase state) 0)
+                       (set! (.-step-timer state) 0)
+                       (set! (.-squash state) 0)
+                       (set! (.-sleeping state) 0)
+                       (set! (.-people state) (generate-people))
+                       (set! (.-police-cars state) #js [])
+                       (set! (.-officers state) #js [])
+                       (set! (.-darts state) #js [])
+                       (set! (.-particles state) #js [])
+                       (set! (.-police-eta state) 0)
+                       (set! (.-police-alert state) nil)
+                       (set! (.-cam-x state) (-> (- (.-x state) (* (.-vw state) 0.5))
+                                                 (max 0)
+                                                 (min (max 0 (- world-width (.-vw state))))))
+                       (sync-hud!))
+         resize!   (fn []
+                     (let [w  (max 1 (.-clientWidth container))
+                           h  (max 1 (.-clientHeight container))
+                           vw (max 320 (js/Math.round (* virtual-height (/ w h))))]
+                       (set! (.-vw state) vw)
+                       (set! (.-width canvas) vw)
+                       (set! (.-height canvas) virtual-height)
+                       (set! (.-imageSmoothingEnabled ctx) false)))
+         on-keydown (fn [^js e]
+                      (when-not (typing-in-input? e)
+                        (case (.-key e)
+                          "ArrowLeft"  (do (.preventDefault e) (set! (.-left keys-held) true))
+                          "ArrowRight" (do (.preventDefault e) (set! (.-right keys-held) true))
+                          "ArrowDown"  (do (.preventDefault e) (set! (.-down keys-held) true))
+                          "ArrowUp"    (do (.preventDefault e)
+                                           (when-not (.-up keys-held)
+                                             (set! (.-up-pressed keys-held) true))
+                                           (set! (.-up keys-held) true))
+                          nil)))
+         on-keyup   (fn [^js e]
+                      (case (.-key e)
+                        "ArrowLeft"  (set! (.-left keys-held) false)
+                        "ArrowRight" (set! (.-right keys-held) false)
+                        "ArrowDown"  (set! (.-down keys-held) false)
+                        "ArrowUp"    (set! (.-up keys-held) false)
+                        nil))
+         on-blur    (fn []
+                      (set! (.-left keys-held) false)
+                      (set! (.-right keys-held) false)
+                      (set! (.-down keys-held) false)
+                      (set! (.-up keys-held) false)
+                      (set! (.-up-pressed keys-held) false))
+         frame      (fn frame [now]
+                      (let [dt (if (.-last state) (min 0.05 (/ (- now (.-last state)) 1000)) 0)
+                            _  (set! (.-last state) now)
+                            t  (+ (.-t state) dt)
+                            vw (.-vw state)
+                            up-pressed (.-up-pressed keys-held)
+                            _          (set! (.-up-pressed keys-held) false)
+                            ^js people (.-people state)]
+                        (set! (.-t state) t)
+                        (if (> (.-sleeping state) 0)
+                          ;; Sleeping countdown after tranquilizer dart hit -> reset game
+                          (let [rem (- (.-sleeping state) dt)]
+                            (set! (.-sleeping state) (max 0 rem))
+                            (update-people! state people dt)
+                            (update-police! state dt)
+                            (when (<= rem 0)
+                              (reset-game!)))
+                          ;; Normal active gameplay
+                          (let [dir (+ (if (.-right keys-held) 1 0)
+                                       (if (.-left keys-held) -1 0))]
+                            (when (> (.-action-cooldown state) 0)
+                              (set! (.-action-cooldown state) (max 0 (- (.-action-cooldown state) dt))))
+                            (when-not (zero? dir)
+                              (set! (.-facing state) dir))
 
-                       ;; Up-arrow action: throw carried person, grab nearby person, or jump
-                       (let [^js carried (.-carrying state)
-                             ^js target  (when-not carried
-                                           (nearest-grabbable people (.-x state) (.-y state)))]
-                         (cond
-                           ;; Throw carried person forward in an arc
-                           (and up-pressed carried)
-                           (do
-                             (set! (.-carrying state) nil)
-                             (set! (.-state carried) "thrown")
-                             (set! (.-x carried) (+ (.-x state) (* (.-facing state) 6)))
-                             (set! (.-y carried) (- (.-y state) (if (.-crouch state) 22 32)))
-                             (set! (.-vx carried) (+ (* (.-facing state) throw-vx) (* (.-vx state) 0.4)))
-                             (set! (.-vy carried) throw-vy)
-                             (set! (.-facing carried) (.-facing state))
-                             (set! (.-can-hit carried) true)
-                             (set! (.-action-cooldown state) 0.25))
+                            ;; Up-arrow action: throw carried person/officer, grab nearby, or jump
+                            (let [^js carried (.-carrying state)
+                                  ^js target  (when-not carried
+                                                (nearest-grabbable people (.-officers state) (.-x state) (.-y state)))]
+                              (cond
+                                ;; Throw carried person/officer forward in an arc
+                                (and up-pressed carried)
+                                (do
+                                  (set! (.-carrying state) nil)
+                                  (set! (.-state carried) "thrown")
+                                  (set! (.-x carried) (+ (.-x state) (* (.-facing state) 6)))
+                                  (set! (.-y carried) (- (.-y state) (if (.-crouch state) 22 32)))
+                                  (set! (.-vx carried) (+ (* (.-facing state) throw-vx) (* (.-vx state) 0.4)))
+                                  (set! (.-vy carried) throw-vy)
+                                  (set! (.-facing carried) (.-facing state))
+                                  (set! (.-can-hit carried) true)
+                                  (set! (.-action-cooldown state) 0.25))
 
-                           ;; Grab nearby person onto shoulders/head
-                           (and up-pressed target)
-                           (do
-                             (set! (.-carrying state) target)
-                             (set! (.-state target) "carried")
-                             (set! (.-startled target) 0)
-                             (set! (.-dazed-timer target) 0)
-                             (set! (.-action-cooldown state) 0.25))
+                                ;; Grab nearby person or officer onto shoulders/head
+                                (and up-pressed target)
+                                (do
+                                  (set! (.-carrying state) target)
+                                  (set! (.-state target) "carried")
+                                  (when (= (.-kind target) "person")
+                                    (set! (.-seen-monster target) true)
+                                    (set! (.-startled target) 0))
+                                  (set! (.-dazed-timer target) 0)
+                                  (set! (.-action-cooldown state) 0.25))
 
-                           ;; Normal jump when hands are free and nobody is within grab range
-                           (and (.-on-ground state)
-                                (not carried)
-                                (not target)
-                                (<= (.-action-cooldown state) 0)
-                                (or up-pressed (.-up keys-held)))
-                           (do
-                             (set! (.-vy state) jump-velocity)
-                             (set! (.-on-ground state) false)
-                             (set! (.-crouch state) false)
-                             (spawn-dust! state (.-x state) ground-y 5))))
+                                ;; Normal jump when hands are free and nobody is within grab range
+                                (and (.-on-ground state)
+                                     (not carried)
+                                     (not target)
+                                     (<= (.-action-cooldown state) 0)
+                                     (or up-pressed (.-up keys-held)))
+                                (do
+                                  (set! (.-vy state) jump-velocity)
+                                  (set! (.-on-ground state) false)
+                                  (set! (.-crouch state) false)
+                                  (spawn-dust! state (.-x state) ground-y 5))))
 
-                       ;; Zombie movement (slower while carrying a person)
-                       (let [carrying?    (some? (.-carrying state))
-                             wants-crouch (and (.-down keys-held) (.-on-ground state))
-                             max-spd      (cond
-                                            (and carrying? wants-crouch) carry-crouch-speed
-                                            carrying?                    carry-walk-speed
-                                            wants-crouch                 crouch-speed
-                                            :else                        walk-speed)
-                             target-vx    (* dir max-spd)
-                             accel        (if (.-on-ground state) 14.0 7.0)
-                             vx           (+ (.-vx state) (* (- target-vx (.-vx state)) (min 1 (* accel dt))))
-                             vx           (if (and (= dir 0) (< (js/Math.abs vx) 1.5)) 0 vx)
-                             nx           (-> (+ (.-x state) (* vx dt)) (max min-x) (min max-x))
-                             vy           (+ (.-vy state) (* gravity dt))
-                             ny           (+ (.-y state) (* vy dt))]
-                         (set! (.-crouch state) wants-crouch)
-                         (set! (.-vx state) vx)
-                         (set! (.-x state) nx)
-                         (if (>= ny ground-y)
-                           (do
-                             (when-not (.-on-ground state)
-                               (set! (.-squash state) 0.12)
-                               (spawn-dust! state nx ground-y 6))
-                             (set! (.-y state) ground-y)
-                             (set! (.-vy state) 0)
-                             (set! (.-on-ground state) true))
-                           (do
-                             (set! (.-y state) ny)
-                             (set! (.-vy state) vy)
-                             (set! (.-on-ground state) false))))
+                            ;; Zombie movement (slower while carrying a person)
+                            (let [carrying?    (some? (.-carrying state))
+                                  wants-crouch (and (.-down keys-held) (.-on-ground state))
+                                  max-spd      (cond
+                                                 (and carrying? wants-crouch) carry-crouch-speed
+                                                 carrying?                    carry-walk-speed
+                                                 wants-crouch                 crouch-speed
+                                                 :else                        walk-speed)
+                                  target-vx    (* dir max-spd)
+                                  accel        (if (.-on-ground state) 14.0 7.0)
+                                  vx           (+ (.-vx state) (* (- target-vx (.-vx state)) (min 1 (* accel dt))))
+                                  vx           (if (and (= dir 0) (< (js/Math.abs vx) 1.5)) 0 vx)
+                                  nx           (-> (+ (.-x state) (* vx dt)) (max min-x) (min max-x))
+                                  vy           (+ (.-vy state) (* gravity dt))
+                                  ny           (+ (.-y state) (* vy dt))]
+                              (set! (.-crouch state) wants-crouch)
+                              (set! (.-vx state) vx)
+                              (set! (.-x state) nx)
+                              (if (>= ny ground-y)
+                                (do
+                                  (when-not (.-on-ground state)
+                                    (set! (.-squash state) 0.12)
+                                    (spawn-dust! state nx ground-y 6))
+                                  (set! (.-y state) ground-y)
+                                  (set! (.-vy state) 0)
+                                  (set! (.-on-ground state) true))
+                                (do
+                                  (set! (.-y state) ny)
+                                  (set! (.-vy state) vy)
+                                  (set! (.-on-ground state) false))))
 
-                       ;; Walk cycle & footstep dust
-                       (if (and (.-on-ground state) (> (js/Math.abs (.-vx state)) 4))
-                         (let [rate (cond
-                                      (.-crouch state)   6.5
-                                      (.-carrying state) 7.5
-                                      :else              10.5)]
-                           (set! (.-walk-phase state) (+ (.-walk-phase state) (* dt rate)))
-                           (set! (.-step-timer state) (+ (.-step-timer state) dt))
-                           (when (and (not (.-crouch state)) (> (.-step-timer state) 0.34))
-                             (set! (.-step-timer state) 0)
-                             (spawn-dust! state (.-x state) ground-y 2)))
-                         (do
-                           (set! (.-walk-phase state) 0)
-                           (set! (.-step-timer state) 0)))
-                       (when (> (.-squash state) 0)
-                         (set! (.-squash state) (max 0 (- (.-squash state) dt))))
+                            ;; Walk cycle & footstep dust
+                            (if (and (.-on-ground state) (> (js/Math.abs (.-vx state)) 4))
+                              (let [rate (cond
+                                           (.-crouch state)   6.5
+                                           (.-carrying state) 7.5
+                                           :else              10.5)]
+                                (set! (.-walk-phase state) (+ (.-walk-phase state) (* dt rate)))
+                                (set! (.-step-timer state) (+ (.-step-timer state) dt))
+                                (when (and (not (.-crouch state)) (> (.-step-timer state) 0.34))
+                                  (set! (.-step-timer state) 0)
+                                  (spawn-dust! state (.-x state) ground-y 2)))
+                              (do
+                                (set! (.-walk-phase state) 0)
+                                (set! (.-step-timer state) 0)))
+                            (when (> (.-squash state) 0)
+                              (set! (.-squash state) (max 0 (- (.-squash state) dt))))
 
-                       ;; Update all pedestrians
-                       (update-people! state people dt)
+                            ;; Update pedestrians, police & tranquilizer darts
+                            (update-people! state people dt)
+                            (update-police! state dt)))
 
-                       ;; Smooth horizontal camera tracking the zombie
-                       (let [desired-cam (-> (- (+ (.-x state) (* (.-facing state) 26)) (* vw 0.5))
-                                             (max 0)
-                                             (min (max 0 (- world-width vw))))
-                             cam-x (+ (.-cam-x state) (* (- desired-cam (.-cam-x state)) (min 1 (* 6 dt))))
-                             grabbable (when-not (.-carrying state)
-                                         (nearest-grabbable people (.-x state) (.-y state)))]
-                         (set! (.-cam-x state) cam-x)
-                         ;; Render scene
-                         (set! (.-imageSmoothingEnabled ctx) false)
-                         (draw-sky! ctx vw t stars clouds)
-                         (draw-distant-skyline! ctx vw cam-x skyline)
-                         (doseq [b buildings]
-                           (draw-building! ctx cam-x vw b))
-                         (draw-street! ctx vw cam-x)
-                         (draw-props! ctx vw cam-x props)
-                         ;; Ground/airborne people behind zombie
-                         (dotimes [i (.-length people)]
-                           (let [^js p (aget people i)]
-                             (when (not= (.-state p) "carried")
-                               (draw-person! ctx p cam-x vw t (identical? p grabbable)))))
-                         (draw-zombie! ctx
-                                       (- (.-x state) cam-x)
-                                       (.-y state)
-                                       {:facing     (.-facing state)
-                                        :crouch     (.-crouch state)
-                                        :carrying   (some? (.-carrying state))
-                                        :on-ground  (.-on-ground state)
-                                        :vy         (.-vy state)
-                                        :walk-phase (.-walk-phase state)
-                                        :t          t
-                                        :squash     (.-squash state)})
-                         ;; Carried person drawn on top of zombie's raised hands
-                         (when-let [^js carried (.-carrying state)]
-                           (draw-person! ctx carried cam-x vw t false))
-                         (update-and-draw-particles! ctx state cam-x dt))
-                       (set! (.-raf state) (js/requestAnimationFrame frame))))]
-    (set! (.-className canvas) "block h-full w-full")
-    (set! (.. canvas -style -imageRendering) "pixelated")
-    (.appendChild container canvas)
-    (resize!)
-    (set! (.-cam-x state) (-> (- (.-x state) (* (.-vw state) 0.5))
-                              (max 0)
-                              (min (max 0 (- world-width (.-vw state))))))
-    (.addEventListener js/window "resize" resize!)
-    (.addEventListener js/window "keydown" on-keydown)
-    (.addEventListener js/window "keyup" on-keyup)
-    (.addEventListener js/window "blur" on-blur)
-    (set! (.-raf state) (js/requestAnimationFrame frame))
-    (fn stop! []
-      (js/cancelAnimationFrame (.-raf state))
-      (.removeEventListener js/window "resize" resize!)
-      (.removeEventListener js/window "keydown" on-keydown)
-      (.removeEventListener js/window "keyup" on-keyup)
-      (.removeEventListener js/window "blur" on-blur)
-      (.remove canvas))))
+                        (sync-hud!)
+
+                        ;; Smooth horizontal camera tracking the zombie
+                        (let [cur-people   (.-people state)
+                              cur-officers (.-officers state)
+                              desired-cam  (-> (- (+ (.-x state) (* (.-facing state) 26)) (* vw 0.5))
+                                               (max 0)
+                                               (min (max 0 (- world-width vw))))
+                              cam-x        (+ (.-cam-x state) (* (- desired-cam (.-cam-x state)) (min 1 (* 6 dt))))
+                              sleeping?    (> (.-sleeping state) 0)
+                              grabbable    (when (and (not sleeping?) (not (.-carrying state)))
+                                             (nearest-grabbable cur-people cur-officers (.-x state) (.-y state)))]
+                          (set! (.-cam-x state) cam-x)
+                          ;; Render scene
+                          (set! (.-imageSmoothingEnabled ctx) false)
+                          (draw-sky! ctx vw t stars clouds)
+                          (draw-distant-skyline! ctx vw cam-x skyline)
+                          (doseq [b buildings]
+                            (draw-building! ctx cam-x vw b))
+                          (draw-street! ctx vw cam-x)
+                          (draw-props! ctx vw cam-x props)
+                          ;; Citizens on sidewalk
+                          (dotimes [i (.-length cur-people)]
+                            (let [^js p (aget cur-people i)]
+                              (when (not= (.-state p) "carried")
+                                (draw-person! ctx p cam-x vw t (identical? p grabbable)))))
+                          ;; Police officers on sidewalk
+                          (dotimes [i (.-length cur-officers)]
+                            (let [^js o (aget cur-officers i)]
+                              (when (not= (.-state o) "carried")
+                                (draw-officer! ctx o cam-x vw t (identical? o grabbable)))))
+                          ;; Zombie (awake or sleeping)
+                          (if sleeping?
+                            (draw-sleeping-zombie! ctx (- (.-x state) cam-x) (.-y state) (.-facing state) t)
+                            (draw-zombie! ctx
+                                          (- (.-x state) cam-x)
+                                          (.-y state)
+                                          {:facing     (.-facing state)
+                                           :crouch     (.-crouch state)
+                                           :carrying   (some? (.-carrying state))
+                                           :on-ground  (.-on-ground state)
+                                           :vy         (.-vy state)
+                                           :walk-phase (.-walk-phase state)
+                                           :t          t
+                                           :squash     (.-squash state)}))
+                          ;; Carried person or officer drawn on top of zombie's raised hands
+                          (when-let [^js carried (.-carrying state)]
+                            (if (= (.-kind carried) "officer")
+                              (draw-officer! ctx carried cam-x vw t false)
+                              (draw-person! ctx carried cam-x vw t false)))
+                          ;; Tranquilizer darts
+                          (draw-darts! ctx (.-darts state) cam-x vw)
+                          ;; Particles
+                          (update-and-draw-particles! ctx state cam-x dt)
+                          ;; Police cars on the foreground road lane
+                          (let [^js cars (.-police-cars state)]
+                            (dotimes [i (.-length cars)]
+                              (draw-police-car! ctx (aget cars i) cam-x vw t))))
+                        (set! (.-raf state) (js/requestAnimationFrame frame))))]
+     (set! (.-className canvas) "block h-full w-full")
+     (set! (.. canvas -style -imageRendering) "pixelated")
+     (.appendChild container canvas)
+     (resize!)
+     (set! (.-cam-x state) (-> (- (.-x state) (* (.-vw state) 0.5))
+                               (max 0)
+                               (min (max 0 (- world-width (.-vw state))))))
+     (.addEventListener js/window "resize" resize!)
+     (.addEventListener js/window "keydown" on-keydown)
+     (.addEventListener js/window "keyup" on-keyup)
+     (.addEventListener js/window "blur" on-blur)
+     (set! (.-raf state) (js/requestAnimationFrame frame))
+     (fn stop! []
+       (js/cancelAnimationFrame (.-raf state))
+       (.removeEventListener js/window "resize" resize!)
+       (.removeEventListener js/window "keydown" on-keydown)
+       (.removeEventListener js/window "keyup" on-keyup)
+       (.removeEventListener js/window "blur" on-blur)
+       (.remove canvas)))))

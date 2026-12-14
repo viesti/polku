@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+// Antigravity PreToolUse bridge to Polku's browser permission widget.
+// For `run_command`, only prompts when BypassSandbox is true; normal sandboxed
+// commands pass through immediately without prompting. Other matched tools
+// (such as Playwright MCP tools) are forwarded to `polku permission-hook`.
+
+const { spawn } = require("node:child_process");
+const path = require("node:path");
+
+const projectDir = path.resolve(__dirname, "..");
+const polkuBin = path.join(projectDir, "node_modules", ".bin", "polku");
+
+const chunks = [];
+process.stdin.on("data", (chunk) => chunks.push(chunk));
+process.stdin.on("end", () => {
+  const raw = Buffer.concat(chunks).toString("utf8");
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    process.stdout.write("{}\n");
+    process.exit(0);
+  }
+
+  const tc = payload && payload.toolCall;
+  if (!tc) {
+    process.stdout.write("{}\n");
+    process.exit(0);
+  }
+
+  // Skip prompting for standard sandboxed run_command calls
+  if (tc.name === "run_command" && !(tc.args && tc.args.BypassSandbox)) {
+    process.stdout.write("{}\n");
+    process.exit(0);
+  }
+
+  const child = spawn(polkuBin, ["permission-hook", "--port", "4977"], {
+    cwd: projectDir,
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+
+  const forwardSignal = (sig) => {
+    try {
+      child.kill(sig);
+    } catch {}
+  };
+  process.on("SIGTERM", () => forwardSignal("SIGTERM"));
+  process.on("SIGINT", () => forwardSignal("SIGINT"));
+
+  child.on("error", () => {
+    process.stdout.write("{}\n");
+    process.exit(0);
+  });
+  child.on("exit", (code) => {
+    process.exit(code ?? 0);
+  });
+
+  child.stdin.end(raw);
+});

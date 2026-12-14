@@ -1,0 +1,16 @@
+{
+  "polku-permission-bridge": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|.*playwright.*|browser_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "../bin/agy-permission-hook",
+            "timeout": 310
+          }
+        ]
+      }
+    ]
+  }
+}

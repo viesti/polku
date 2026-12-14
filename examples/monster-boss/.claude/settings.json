@@ -13,5 +13,19 @@
       "mcp__playwright",
       "mcp__chrome-devtools"
     ]
+  },
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --no-install polku permission-hook --port 4977",
+            "timeout": 310
+          }
+        ]
+      }
+    ]
   }
 }
