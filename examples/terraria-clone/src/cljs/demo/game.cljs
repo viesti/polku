@@ -31,6 +31,8 @@
 (def basalt 16)
 (def lava 17)
 (def vent 18)
+;; rainbow gold, in a few small pockets in the cave walls under the valley
+(def rainbow 19)
 (def rope-len 10)
 
 (def blocks
@@ -41,6 +43,7 @@
 
 (def ore-item {:id :ore :name "Iron Ore" :icon "🪨"})
 (def hay-item {:id :hay :name "Hay" :icon "🌾"})
+(def rainbow-item {:id :rainbow :name "Rainbow Gold" :icon "🌈"})
 (def climb-v 2.2)
 
 (def player-w 18)
@@ -83,7 +86,7 @@
     :else (aget tiles (idx x y))))
 
 (defn- solid? [t] (or (<= grass t stone) (= t slimestone) (= t asteroid) (= t snow) (= t ore) (= t hull)
-                            (= t ash) (= t basalt) (= t vent)))
+                            (= t ash) (= t basalt) (= t vent) (= t rainbow)))
 
 (defn- surface-height [x]
   (js/Math.floor (+ (* H 0.32)
@@ -161,7 +164,7 @@
 (def shop-h 5)
 
 (def prices
-  {:torch 5 :rope 2 :star 15 :bar 10 :potion 10 :ruby 50 :mirror 40 :ore 8})
+  {:torch 5 :rope 2 :star 15 :bar 10 :potion 10 :ruby 50 :mirror 40 :ore 8 :rainbow 20})
 
 (defn- place-shop!
   "Levels the ground under a shop at a random surface spot away from the spawn point
@@ -708,7 +711,10 @@
    ash ["#4a3f3c" "#433936"]
    basalt ["#45281f" "#3e231b"]
    lava ["#f0641e" "#e85a18"]
-   vent ["#45281f" "#3e231b"]})
+   vent ["#45281f" "#3e231b"]
+   rainbow ["#6f6a78" "#676270"]})
+
+(def rainbow-colors ["#ff5a5a" "#ffa53a" "#ffe14a" "#5ee36a" "#4ab8ff" "#a070ff"])
 
 (defn- hand [{:keys [x y]}]
   [(+ x (/ player-w 2)) (+ y 22)])
@@ -840,12 +846,13 @@
                                    (cond (or (= t grass) (= t dirt) (= t snow) (= t ash)) :dirt
                                          (or (= t stone) (= t slimestone) (= t asteroid) (= t basalt) (= t vent)) :stone
                                          (= t ore) :ore
+                                         (= t rainbow) :rainbow
                                          (= t hay) :hay))))
                       hits)]
         (doseq [[tx ty] hits]
           (aset tiles (idx tx ty) air))
         (swap! state #(cond-> (-> %
-                                  (stash (map (fn [[id n]] (assoc (dissoc (or (blocks id) ({:ore ore-item :hay hay-item} id)) :tile) :count n))
+                                  (stash (map (fn [[id n]] (assoc (dissoc (or (blocks id) ({:ore ore-item :hay hay-item :rainbow rainbow-item} id)) :tile) :count n))
                                               (frequencies dug)))
                                   (tally :dug (count (remove #{:hay} dug)))
                                   (tally :ore (count (filter #{:ore} dug)))
@@ -1116,6 +1123,13 @@
                   (set! (.-fillStyle ctx) "#ff6a1a")
                   (.fillRect ctx (+ sx 6) (+ sy 3) 4 2)
                   (.fillRect ctx (+ sx 7) (+ sy 5) 2 6))
+              (= t rainbow)
+              (doseq [[k nx ny nw nh] [[0 2 2 5 4] [1 9 4 5 5] [2 3 9 4 4] [3 10 11 4 3]]
+                      :let [c (nth rainbow-colors (mod (+ k (js/Math.floor (* 6 (hash2 tx ty)))) 6))]]
+                (set! (.-fillStyle ctx) c)
+                (.fillRect ctx (+ sx nx) (+ sy ny) nw nh)
+                (set! (.-fillStyle ctx) "rgba(255,255,255,0.7)")
+                (.fillRect ctx (+ sx nx) (+ sy ny) 2 1))
               (= t asteroid)
               (when (< (hash2 tx (+ ty 500)) 0.4)
                 (set! (.-fillStyle ctx) "#4a4252")
@@ -1359,6 +1373,35 @@
                 (.fillRect ctx (+ sx 8) (+ sy 5) 1 2)))
             (recur (inc tx))))
         (recur (inc ty))))))
+
+(defn- draw-rainbow-sparkles
+  "Makes the visible rainbow gold shimmer: a soft glow that slowly cycles through the
+  colours of the rainbow and a twinkle now and then, both seen through the dark."
+  [^js ctx ^js tiles vw vh cam-x cam-y t]
+  (let [x0 (max 0 (js/Math.floor (/ (- cam-x T) T)))
+        x1 (min (dec W) (js/Math.floor (/ (+ cam-x vw T) T)))
+        y0 (max 0 (js/Math.floor (/ (- cam-y T) T)))
+        y1 (min (dec H) (js/Math.floor (/ (+ cam-y vh T) T)))
+        scale (device-scale ctx)]
+    (doseq [ty (range y0 (inc y1)) tx (range x0 (inc x1))
+            :when (= rainbow (aget tiles (idx tx ty)))]
+      (let [sx (js/Math.round (- (* tx T) cam-x))
+            sy (js/Math.round (- (* ty T) cam-y))
+            hue (* 30 (mod (+ (js/Math.floor (/ t 250)) tx ty) 12))
+            c (str "hsla(" hue ",100%,65%,")]
+        (set! (.-globalCompositeOperation ctx) "lighter")
+        (set! (.-globalAlpha ctx) 0.35)
+        (.drawImage ctx (glow-sprite scale 22 (str c "1)") (str c "0)")) (- sx 14) (- sy 14) 44 44)
+        (set! (.-globalAlpha ctx) 1)
+        (set! (.-globalCompositeOperation ctx) "source-over")
+        (let [ph (mod (+ (/ t 900) (* 7 (hash2 tx ty))) 1)]
+          (when (< ph 0.15)
+            (let [k (js/Math.round (* 3 (js/Math.sin (* ph 20.9))))
+                  px (+ sx 3 (* 10 (hash2 ty tx)))
+                  py (+ sy 3 (* 10 (hash2 tx (+ ty 1))))]
+              (set! (.-fillStyle ctx) "#ffffff")
+              (.fillRect ctx (- px k) py (+ 1 (* 2 k)) 1)
+              (.fillRect ctx px (- py k) 1 (+ 1 (* 2 k))))))))))
 
 (defn- draw-depth [^js ctx row vw vh cam-y]
   (let [top (- (* T (+ 14 row)) cam-y)
@@ -2197,6 +2240,48 @@
     (do (some-> (get-in st [:worlds :overworld :tiles]) (sow-hay! false 14))
         (some-> (get-in st [:worlds :mountains :tiles]) (sow-hay! true 5))
         (assoc st :hay-sown? true))))
+
+(def rainbow-pockets 10)
+
+(defn- sow-rainbow!
+  "Opens `n` small pockets in the cave walls deep under the valley and lines each with
+  three to six pieces of rainbow gold."
+  [^js tiles ^js surface n]
+  (loop [left n tries 0]
+    (when (and (pos? left) (< tries 4000))
+      (let [x (+ 6 (js/Math.floor (* (- W 12) (js/Math.random))))
+            s (aget surface x)
+            ;; the first cave tile at least 15 rows down, beside rock
+            y (some (fn [y] (when (and (= air (tile-at tiles x y))
+                                       (= stone (tile-at tiles (inc x) y)))
+                              y))
+                    (range (+ s 15) (- H 6)))]
+        (if-not y
+          (recur left (inc tries))
+          (let [cx (+ x 2) cy y
+                hole (for [dx (range -1 2) dy (range -1 1)] [(+ cx dx) (+ cy dy)])
+                rim (distinct (for [[hx hy] hole
+                                    [dx dy] [[-1 0] [1 0] [0 -1] [0 1]]
+                                    :let [p [(+ hx dx) (+ hy dy)]]
+                                    :when (and (not (some #{p} hole))
+                                               (= stone (apply tile-at tiles p)))]
+                                p))
+                gold (take (+ 3 (js/Math.floor (* 4 (js/Math.random)))) (shuffle rim))]
+            (if (< (count gold) 3)
+              (recur left (inc tries))
+              (do (doseq [[hx hy] hole] (aset tiles (idx hx hy) air))
+                  (doseq [[gx gy] gold] (aset tiles (idx gx gy) rainbow))
+                  (recur (dec left) (inc tries))))))))))
+
+(defn- sow-old-rainbow
+  "Puts the rainbow gold pockets into the valley once, in new games and in games made
+  before rainbow gold existed."
+  [st]
+  (if (:rainbow-sown? st)
+    st
+    (let [{:keys [tiles surface]} (get-in st [:worlds :overworld])]
+      (when (and tiles surface) (sow-rainbow! tiles surface rainbow-pockets))
+      (assoc st :rainbow-sown? true))))
 
 (declare leave-arena leave-mothership leave-lava-arena)
 
@@ -4482,7 +4567,8 @@
                 (conj :paper)
                 (or (= :space realm) star-shop? (has? :star)) (conj :space)
                 (or (#{:hotland :lava-arena} realm) (:droid-beaten? st)) (conj :hotland)
-                (or (= :mountains realm) (has? :ore) (has? :hay)) (conj :mountains))
+                (or (= :mountains realm) (has? :ore) (has? :hay)) (conj :mountains)
+                (or (has? :rainbow) (:home st)) (conj :rainbow))
         seen  (or (:seen st) #{})]
     (if (every? seen found)
       st
@@ -5571,10 +5657,15 @@
       st)
     st))
 
-(defn- place-house
-  "Sets a Fluffy House on open ground at the tile under the mouse, within `reach` of the
-  hand. Returns the new state, or nil when there is no room there."
-  [{:keys [player realm houses] :as st} tiles]
+;; the Rainbow House is three blocks wide and four tall
+(def home-w 48)
+(def home-h 64)
+
+(defn- house-spot
+  "Finds open ground three blocks wide and `rows` blocks tall at the tile under the
+  mouse, within `reach` of the hand and clear of the other houses, and returns its
+  left edge and ground line as {:x :bottom}, or nil."
+  [{:keys [player realm houses home]} tiles rows w h]
   (let [[hx hy] (hand player)
         [ax ay] (or (:aim-at player) [hx hy])
         tx (js/Math.floor (/ ax T))
@@ -5593,14 +5684,121 @@
         room? (and ty
                    (every? #(<= % (+ ty 3)) grounds)
                    (every? (fn [[c dy]] (= air (tile-at tiles c (- ty dy))))
-                           (for [c cols dy (range 3)] [c dy]))
-                   (<= (js/Math.hypot (- (+ x (/ house-w 2)) hx) (- (- bottom (/ house-h 2)) hy)) (+ reach 24))
-                   (not-any? (fn [h] (and (= realm (:realm h))
-                                          (< (js/Math.abs (- (:x h) x)) house-w)
-                                          (< (js/Math.abs (- (house-bottom h) bottom)) house-h)))
-                             houses))]
-    (when room?
-      (update st :houses (fnil conj []) {:realm realm :x x :y (- bottom house-h) :h house-h :resident nil}))))
+                           (for [c cols dy (range rows)] [c dy]))
+                   (<= (js/Math.hypot (- (+ x (/ w 2)) hx) (- (- bottom (/ h 2)) hy)) (+ reach 24))
+                   (not-any? (fn [o] (and (= realm (:realm o))
+                                          (< (js/Math.abs (- (:x o) x)) (max w (:w o)))
+                                          (< (js/Math.abs (- (:bottom o) bottom)) (max h (:h o)))))
+                             (cond-> (mapv (fn [o] {:realm (:realm o) :x (:x o) :bottom (house-bottom o) :w house-w :h house-h})
+                                           houses)
+                               home (conj {:realm (:realm home) :x (:x home) :bottom (+ (:y home) home-h)
+                                           :w home-w :h home-h}))))]
+    (when room? {:x x :bottom bottom})))
+
+(defn- place-house
+  "Sets a Fluffy House on open ground at the tile under the mouse, within `reach` of the
+  hand. Returns the new state, or nil when there is no room there."
+  [st tiles]
+  (when-let [{:keys [x bottom]} (house-spot st tiles 3 house-w house-h)]
+    (update st :houses (fnil conj []) {:realm (:realm st) :x x :y (- bottom house-h) :h house-h :resident nil})))
+
+;; the Rainbow House, built from `home-cost` Rainbow Gold: one house of the player's own
+;; where pressing E sleeps until health is full, and where they wake after fainting
+(def home-cost 8)
+
+(defn- home-door
+  "Returns where the player stands at the door of the Rainbow House `home`."
+  [{:keys [x y]}]
+  {:x (+ x (/ (- home-w player-w) 2)) :y (- (+ y home-h) player-h 1)
+   :vx 0 :vy 0 :facing 1 :walked 0 :ground? false :swing 0 :hp max-hp})
+
+(defn- place-home
+  "Builds the Rainbow House on open ground under the mouse in the valley or the
+  mountains. Returns the new state, or nil when there is no room there."
+  [st tiles]
+  (when-let [{:keys [x bottom]} (house-spot st tiles 4 home-w home-h)]
+    (assoc st :home {:realm (:realm st) :x x :y (- bottom home-h)})))
+
+(defn- at-home?
+  "Checks that the player stands at the door of their Rainbow House."
+  [{:keys [home player realm]}]
+  (and home (= realm (:realm home))
+       (< (js/Math.abs (- (+ (:x player) (/ player-w 2)) (+ (:x home) (/ home-w 2)))) (+ 10 (/ home-w 2)))
+       (< (js/Math.abs (- (+ (:y player) player-h) (+ (:y home) home-h))) 24)))
+
+(defn- sleep-at-home
+  "Sleeps in the Rainbow House when the player stands at its door, filling their
+  health, or returns nil."
+  [{:keys [player home] :as st}]
+  (when (at-home? st)
+    (-> st
+        (assoc-in [:player :hp] max-hp)
+        (update :popups conj {:text (if (< (:hp player) max-hp) "Slept in your Rainbow House. Health full!" "A cosy nap in your Rainbow House")
+                              :icon :heart :x (+ (:x home) (/ home-w 2)) :y (- (:y home) 12) :life 150}))))
+
+(defn- draw-home
+  "Draws the Rainbow House: a little cottage with rainbow-striped walls, a purple roof
+  with golden trim, a door and a lit window, with an E key hint while the player
+  stands at the door."
+  [^js ctx {:keys [home realm] :as st} t cam-x cam-y]
+  (when (and home (= realm (:realm home)))
+    (let [sx (js/Math.round (- (:x home) cam-x))
+          sy (js/Math.round (- (:y home) cam-y))
+          rect (fn [c x y w h] (set! (.-fillStyle ctx) c) (.fillRect ctx (+ sx x) (+ sy y) w h))
+          wall-top 20
+          band (/ (- home-h wall-top) 6)]
+      ;; walls in six rainbow bands
+      (doseq [k (range 6)]
+        (rect (nth rainbow-colors k) 2 (+ wall-top (* k band)) (- home-w 4) (js/Math.ceil band)))
+      (rect "rgba(255,255,255,0.18)" 2 wall-top (- home-w 4) 2)
+      ;; roof
+      (set! (.-fillStyle ctx) "#5b3a8c")
+      (.beginPath ctx)
+      (.moveTo ctx (+ sx -3) (+ sy wall-top 1))
+      (.lineTo ctx (+ sx (/ home-w 2)) (+ sy 1))
+      (.lineTo ctx (+ sx home-w 3) (+ sy wall-top 1))
+      (.closePath ctx)
+      (.fill ctx)
+      (set! (.-strokeStyle ctx) "#ffd54a")
+      (set! (.-lineWidth ctx) 2)
+      (.stroke ctx)
+      ;; a twinkling star on the roof tip
+      (let [k (if (< (mod (/ t 600) 1) 0.5) 2 1)]
+        (rect "#fff6c0" (- (/ home-w 2) k) (- 1 k) (inc (* 2 k)) 1)
+        (rect "#fff6c0" (/ home-w 2) (- 1 (* 2 k)) 1 (inc (* 2 k))))
+      ;; door and window
+      (rect "#5a3418" 18 (- home-h 20) 12 20)
+      (rect "#7a4a24" 19 (- home-h 19) 10 19)
+      (rect "#ffd54a" 26 (- home-h 10) 2 2)
+      (rect "#3a2410" 5 26 10 9)
+      (rect "#ffe9a0" 6 27 8 7)
+      (rect "#3a2410" 9 27 1 7)
+      (rect "#3a2410" 33 26 10 9)
+      (rect "#ffe9a0" 34 27 8 7)
+      (rect "#3a2410" 37 27 1 7)
+      (when (at-home? st)
+        (set! (.-textAlign ctx) "center")
+        (set! (.-fillStyle ctx) "rgba(0,0,0,0.6)")
+        (.fillRect ctx (- (+ sx (/ home-w 2)) 8) (- sy 22) 16 16)
+        (set! (.-fillStyle ctx) "#ffffff")
+        (set! (.-font ctx) "bold 12px system-ui, sans-serif")
+        (.fillText ctx "E" (+ sx (/ home-w 2)) (- sy 10))))))
+
+(defn- draw-home-glow
+  "Lights the dark around the Rainbow House with a glow that slowly cycles through
+  the colours of the rainbow."
+  [^js ctx {:keys [home realm]} t cam-x cam-y light]
+  (when (and home (= realm (:realm home)))
+    (let [cx (- (+ (:x home) (/ home-w 2)) cam-x)
+          cy (- (+ (:y home) (/ home-h 2)) cam-y)
+          r 110
+          hue (* 30 (mod (js/Math.floor (/ t 400)) 12))
+          c (str "hsla(" hue ",100%,65%,")]
+      (set! (.-globalCompositeOperation ctx) "lighter")
+      (set! (.-globalAlpha ctx) (+ 0.12 (* 0.3 (- 1 light))))
+      (.drawImage ctx (glow-sprite (device-scale ctx) r (str c "1)") (str c "0)")) (- cx r) (- cy r) (* 2 r) (* 2 r))
+      (set! (.-globalAlpha ctx) 1)
+      (set! (.-globalCompositeOperation ctx) "source-over"))))
 
 (defn- draw-houses
   "Draws the Fluffy Houses of `realm` as wooden birdhouses with a round opening, lit
@@ -6004,6 +6202,17 @@
         (spend placed 1)
         (popup st "Point at open ground within reach, two blocks wide"))
 
+      (= :rainbow id)
+      (cond
+        (:home st) (popup st "You already have a Rainbow House; sell spare Rainbow Gold at the shop")
+        (not (#{:overworld :mountains} realm)) (popup st "Build your Rainbow House in the valley or the mountains")
+        (< count home-cost) (popup st (str "Collect " home-cost " Rainbow Gold to build a Rainbow House"))
+        :else (if-let [placed (place-home st tiles)]
+                (-> (spend placed home-cost)
+                    (update :popups conj {:text "Your Rainbow House! Press E at the door to sleep"
+                                          :x (+ (:x player) (/ player-w 2)) :y (- (:y player) 10) :life 180}))
+                (popup st "Point at open ground within reach, three blocks wide and four tall")))
+
       (= :mirror id)
       (if-let [placed (place-mirror st tiles)]
         (spend placed 1)
@@ -6066,7 +6275,7 @@
   records in `seen`, so the help does not give away what is still to come."
   [{:keys [seen]}]
   (let [seen (or seen #{})
-        hidden (count (remove seen [:rope :slimes :dimension :goo :fluffies :robbers :drones :space :hotland :paper]))]
+        hidden (count (remove seen [:rope :slimes :dimension :goo :fluffies :robbers :drones :space :hotland :rainbow :paper]))]
     ($ :div {:class "max-h-[55vh] overflow-y-auto pr-1"}
        ($ help-section {:title "Controls"}
           ($ :li "A and D or the left and right arrow keys move, Space or the up arrow jumps")
@@ -6115,6 +6324,11 @@
             ($ :li "White mountain goats wander the slopes and leave you be, but hit one with the pickaxe and it gets angry and butts you, sending you flying a long way")
             ($ :li "Golden tufts of hay grow on the grass in the valley and down in the mountain valleys; hit one with the pickaxe to pick it, then use Hay from the bag near an angry goat to calm it")
             ($ :li "Hay given to a calm goat makes it friendly, with a pink heart over it; press E next to it to ride it for about ten seconds, steering with A and D and leaping high with Space, until it bucks you off")))
+       (when (seen :rainbow)
+         ($ help-section {:title "Rainbow Gold"}
+            ($ :li "A few small pockets in the cave walls deep under the valley shimmer with Rainbow Gold; dig it with the pickaxe and sell it at the shop for " (prices :rainbow) " coins each")
+            ($ :li "With " home-cost " Rainbow Gold in the bag, use it on open ground in the valley or the mountains to build your own Rainbow House, three blocks wide and four tall. You can have one")
+            ($ :li "Press E at the door of the Rainbow House to sleep there until your health is full, and when you faint you wake up at the house instead of the starting spot")))
        (when (seen :robbers)
          ($ help-section {:title "Robbers"}
             ($ :li "Masked robbers come out only at night and run off at sunrise; one that touches you steals " robber-steal-min " to " robber-steal-max " coins and runs off")
@@ -7141,7 +7355,7 @@
         on-press-e (fn []
                      (when-let [state @state-ref]
                        (when-not (:paused? @state)
-                         (swap! state #(or (paper-stand %) (toggle-shop %) (accept-quest %) (give-wish %) (mount-goat %) (toggle-fluffy %))))))
+                         (swap! state #(or (paper-stand %) (toggle-shop %) (accept-quest %) (give-wish %) (mount-goat %) (sleep-at-home %) (toggle-fluffy %))))))
         on-use-slot (fn [i]
                       (when-let [state @state-ref]
                         (when-not (:paused? @state)
@@ -7208,7 +7422,7 @@
                          (case (.-code e)
                            "KeyM" (when-not (.-repeat e) (set-menu! not))
                            "KeyE" (when-not (or (.-repeat e) (:paused? @state))
-                                    (swap! state #(or (paper-stand %) (toggle-shop %) (accept-quest %) (give-wish %) (mount-goat %) (toggle-fluffy %))))
+                                    (swap! state #(or (paper-stand %) (toggle-shop %) (accept-quest %) (give-wish %) (mount-goat %) (sleep-at-home %) (toggle-fluffy %))))
                            ("Digit1" "Digit2" "Digit3" "Digit4" "Digit5" "Digit6" "Digit7" "Digit8" "Digit9" "Digit0")
                            (when-not (or (.-repeat e) (:paused? @state))
                                                              ;; Digit0 is the tenth slot
@@ -7328,7 +7542,7 @@
                                  (flow-ooze! (:tiles world) levels @flips))
                              _ (step-enemies! state (:tiles world) (:surface world) light dt)
                              _ (step-boss! state (:tiles world) dt)
-                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-lava-rise dt) find-songs (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay discover))
+                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-lava-rise dt) find-songs (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay sow-old-rainbow discover))
                              _ (set-quest! (:quest @state))
                              _ (when (and (= :slime (:realm @state)) (:gate-open? @state)
                                           (touching? player (assoc (:gate world) :w gate-w :h gate-h)))
@@ -7345,14 +7559,18 @@
                              _ (swap! state
                                       (fn [st]
                                         (if (<= (get-in st [:player :hp] max-hp) 0)
-                                          (-> st
-                                              (tally :fainted 1)
-                                              (cond-> (not= :overworld (:realm st)) (switch-realm :overworld))
-                                              (dissoc :boss)
-                                              (assoc :player (spawn home))
-                                              (update :popups conj
-                                                      (let [p (spawn home)]
-                                                        {:text "You fainted!" :x (+ (:x p) (/ player-w 2))
+                                          ;; the player wakes at their Rainbow House when they have one
+                                          (let [h (:home st)
+                                                wake (or (:realm h) :overworld)
+                                                p (if h (home-door h) (spawn home))]
+                                            (-> st
+                                                (tally :fainted 1)
+                                                (cond-> (not= wake (:realm st)) (switch-realm wake))
+                                                (dissoc :boss)
+                                                (assoc :player p)
+                                                (update :popups conj
+                                                        {:text (if h "You fainted and woke up at home" "You fainted!")
+                                                         :x (+ (:x p) (/ player-w 2))
                                                          :y (- (:y p) 10) :life 150})))
                                           (let [rate (if (near-torch? (:tiles world) (:player st)) (* 2 regen) regen)]
                                             (update-in st [:player :hp] #(min max-hp (+ (or % max-hp) (* rate dt))))))))
@@ -7418,6 +7636,7 @@
                            (when (= :mountains (:realm @state))
                              (draw-goats ctx (:goats @state) clock cam-x cam-y))
                            (draw-houses ctx (:houses @state) (:realm @state) cam-x cam-y)
+                           (draw-home ctx @state t cam-x cam-y)
                            (draw-mirrors ctx (:mirrors @state) (:realm @state) player space? cam-x cam-y)
                            (draw-fluffies ctx (:fluffies @state) (:realm @state) clock cam-x cam-y)
                            (draw-house-rims ctx (:houses @state) (:realm @state) cam-x cam-y)
@@ -7440,6 +7659,9 @@
                                      (case (:realm @state) :mothership 0.85 (:hotland :lava-arena) 0.9 light))
                          (doseq [[ox oy] (if space? (space-offsets) [[0 0]])]
                            (draw-flames ctx (:tiles world) vw vh (- cam-x ox) (- cam-y oy) t light))
+                         (when (home?)
+                           (draw-rainbow-sparkles ctx (:tiles world) vw vh cam-x cam-y t))
+                         (draw-home-glow ctx @state t cam-x cam-y light)
                          (cond
                            (outdoors?) (draw-sky ctx vw vh cam-x t tod)
                            space? (draw-space-sky ctx vw vh cam-x cam-y)

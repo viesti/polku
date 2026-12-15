@@ -86,6 +86,18 @@
                 "osrrdddrdo"
                 ".oddddddo."
                 "..oooooo.."]}
+   :rainbow {:palette {\o "#3a2a4a" \r "#ff5a5a" \a "#ffa53a" \y "#ffe14a" \g "#5ee36a"
+                       \b "#4ab8ff" \p "#a070ff" \w "#ffffff"}
+             :rows [".........."
+                    "...oooo..."
+                    "..owrraoo."
+                    ".owraaayyo"
+                    ".oraayyggo"
+                    "oaayygggbo"
+                    "oyygggbbbo"
+                    ".oggbbbppo"
+                    "..obbpppo."
+                    "...ooooo.."]}
    :hay {:palette {\y "#e0c060" \l "#f2dc8a" \d "#a8862e" \b "#c0392b"}
          :rows ["..l...l..."
                 ".lyl.lyl.."
