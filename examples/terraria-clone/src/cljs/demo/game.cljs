@@ -45,6 +45,7 @@
 (def hay-item {:id :hay :name "Hay" :icon "🌾"})
 (def rainbow-item {:id :rainbow :name "Rainbow Gold" :icon "🌈"})
 (def candy-item {:id :candy :name "Fluffy Candy" :icon "🍬"})
+(def yuck-item {:id :yuck :name "Yucky Candy" :icon "🤢"})
 (def climb-v 2.2)
 
 (def player-w 18)
@@ -2473,10 +2474,10 @@
      :vx 0 :vy 0 :facing 1 :walked 0 :ground? false :swing 0 :hp max-hp}))
 
 (def buy-prices
-  {:potion 10 :rope 3 :torch 5 :house 50 :candy 2 :paint-red 10 :paint-yellow 10 :paint-blue 10})
+  {:potion 10 :rope 3 :torch 5 :house 50 :candy 2 :yuck 2 :paint-red 10 :paint-yellow 10 :paint-blue 10})
 
 (def buy-amounts
-  {:potion 1 :rope 1 :torch 1 :house 1 :candy 1 :paint-red 1 :paint-yellow 1 :paint-blue 1})
+  {:potion 1 :rope 1 :torch 1 :house 1 :candy 1 :yuck 1 :paint-red 1 :paint-yellow 1 :paint-blue 1})
 
 (def house-item {:id :house :name "Fluffy House"})
 
@@ -2502,6 +2503,7 @@
   (select-keys (or (first (filter #(= id (:id %)) loot))
                    (when (= id :house) house-item)
                    (when (= id :candy) candy-item)
+                   (when (= id :yuck) yuck-item)
                    (paints id)
                    (star-items id))
                [:id :name]))
@@ -5321,13 +5323,34 @@
   [st]
   (when-let [[i f] (aimed-fluffy st)]
     (-> st
-        (assoc-in [:fluffies i :joy] (+ (:clock st 0) joy-ms))
+        (update-in [:fluffies i] #(-> % (assoc :joy (+ (:clock st 0) joy-ms)) (dissoc :yuck)))
         (update :particles into
                 (for [k (range 12)
                       :let [a (* k 0.524)]]
                   {:x (:x f) :y (:y f) :vx (* 2 (js/Math.cos a)) :vy (- (* 2 (js/Math.sin a)) 1)
                    :life 30 :color (nth ["#ff6fae" "#ffd54a" "#7cd8ff" "#a070ff"] (mod k 4))}))
         (update :popups conj {:text (rand-nth candy-thanks) :icon :heart
+                              :x (:x f) :y (- (:y f) 22) :life 150}))))
+
+(def yuck-ms 4000)
+
+(def ^:private yuck-cries
+  ["Yuck! Eww!" "Bleh! Gross!" "Ugh, that tastes awful!" "Eww, no thank you!" "Blegh! Why?!"])
+
+(defn- feed-yuck
+  "Gives a Yucky Candy to the Fluffy under the mouse within `fluffy-reach` of the
+  player, which dislikes it for `yuck-ms`: it shakes, turns green, grimaces and
+  puffs stink clouds. Returns nil when the mouse points at no Fluffy in reach."
+  [st]
+  (when-let [[i f] (aimed-fluffy st)]
+    (-> st
+        (update-in [:fluffies i] #(-> % (assoc :yuck (+ (:clock st 0) yuck-ms)) (dissoc :joy)))
+        (update :particles into
+                (for [k (range 10)
+                      :let [a (* k 0.628)]]
+                  {:x (:x f) :y (:y f) :vx (* 1.5 (js/Math.cos a)) :vy (- (* 1.5 (js/Math.sin a)) 1)
+                   :life 30 :color (nth ["#7fae4a" "#a3c94f" "#5e7f2e"] (mod k 3))}))
+        (update :popups conj {:text (rand-nth yuck-cries)
                               :x (:x f) :y (- (:y f) 22) :life 150}))))
 
 (defn- quest-friend?
@@ -6029,7 +6052,9 @@
                   sy (js/Math.round (- y cam-y))]
             :when (and (= realm (:realm f)) (not (:alien? f)) (not (off-screen? ctx sx sy 30)))
             :let [home (and (:home f) (not out?))
-                  colors (fluffy-colors f)
+                  yuck-left (- (:yuck f 0) clock)
+                  yuck? (pos? yuck-left)
+                  colors (if yuck? ["#b8d98a" "#86b04e" "#c8e6a0"] (fluffy-colors f))
                   ;; a Fluffy that just got candy is joyful: it bounces, spins once a
                   ;; second, smiles and floats hearts
                   left (- (:joy f 0) clock)
@@ -6039,10 +6064,29 @@
                          (/ (js/Math.round (* 8 (js/Math.abs (js/Math.sin (/ clock 35))))) 8)
                          ;; the wings take one of nine shapes, so each look is drawn only once
                          (/ (js/Math.round (* 8 (js/Math.abs (js/Math.sin (+ (/ clock 70) phase))))) 8))
-                  sprite (cached-sprite (str "fluffy|" (first colors) (second colors) "|" home "|" (if home 0 flap) "|" joy?)
+                  sprite (cached-sprite (str "fluffy|" (first colors) (second colors) "|" home "|" (if home 0 flap) "|" joy? "|" yuck?)
                                         scale 48 40 24 20
-                                        #(paint-fluffy! % colors home flap joy?))]]
-      (if joy?
+                                        #(paint-fluffy! % colors home flap (cond joy? :joy yuck? :yuck)))]]
+      (cond
+        yuck?
+        (let [age (- yuck-ms yuck-left)
+              shake (* 4 (js/Math.sin (/ clock 30)) (min 1 (/ yuck-left 500)))]
+          (.drawImage ctx sprite (- (+ sx shake) 24) (- sy 20) 48 40)
+          ;; green stink clouds puff up and fade around the Fluffy
+          (doseq [k (range 5)
+                  :let [p (mod (+ (/ age 1000) (/ k 5)) 1)
+                        cx (+ sx (* 16 (js/Math.sin (+ (* k 2.3) (* p 3)))))
+                        cy (- sy 6 (* 30 p))
+                        r (+ 2 (* 4 p))]]
+            (set! (.-globalAlpha ctx) (* 0.7 (- 1 p) (min 1 (/ yuck-left 500))))
+            (set! (.-fillStyle ctx) "#8fbf3a")
+            (doseq [[ox oy rr] [[0 0 r] [(* 0.8 r) 1 (* 0.7 r)] [(* -0.8 r) 1 (* 0.7 r)]]]
+              (.beginPath ctx)
+              (.arc ctx (+ cx ox) (+ cy oy) rr 0 (* 2 js/Math.PI))
+              (.fill ctx))
+            (set! (.-globalAlpha ctx) 1)))
+
+        joy?
         (let [hop (* 10 (js/Math.abs (js/Math.sin (/ age 160))))
               spin (* 2 js/Math.PI (min 1 (/ (mod age 1000) 450)))]
           (.save ctx)
@@ -6058,12 +6102,14 @@
             (set! (.-globalAlpha ctx) (* (- 1 p) (min 1 (/ left 600))))
             (icons/draw! ctx :heart (js/Math.round hx) (js/Math.round hy) 1)
             (set! (.-globalAlpha ctx) 1)))
+
+        :else
         (.drawImage ctx sprite (- sx 24) (- sy 20) 48 40)))))
 
 (defn- paint-fluffy!
   "Draws a Fluffy with colours `[wing body shine]` centred on the origin, wings spread
   by `flap` from 0 to 1, or a little smaller with its wings folded when `home`."
-  [^js ctx [wing body shine] home flap happy]
+  [^js ctx [wing body shine] home flap mood]
   (let [disc (fn [cx cy r]
                (.beginPath ctx)
                (.arc ctx cx cy r 0 (* 2 js/Math.PI))
@@ -6086,7 +6132,24 @@
     (disc -6.5 3 2)
     (disc 6.5 3 2)
     (set! (.-strokeStyle ctx) "#10204a")
-    (if happy
+    (case mood
+      ;; squeezed shut eyes and a wobbly grimace with the tongue out
+      :yuck
+      (do (set! (.-lineWidth ctx) 1.5)
+          (doseq [side [-1 1]]
+            (.beginPath ctx)
+            (.moveTo ctx (* side 1.5) -3)
+            (.lineTo ctx (* side 5) -1)
+            (.lineTo ctx (* side 1.5) 1)
+            (.stroke ctx))
+          (.beginPath ctx)
+          (.moveTo ctx -4 4.5)
+          (doseq [[x y] [[-2 3] [0 4.5] [2 3] [4 4.5]]]
+            (.lineTo ctx x y))
+          (.stroke ctx)
+          (set! (.-fillStyle ctx) "#ff6f8a")
+          (disc 1 6 1.3))
+      :joy
       ;; smiling eyes closed in happy arcs and a wide open smile
       (do (set! (.-lineWidth ctx) 1.6)
           (doseq [side [-1 1]]
@@ -6252,6 +6315,11 @@
         (spend fed 1)
         (popup st "Point at a Fluffy near you"))
 
+      (= :yuck id)
+      (if-let [fed (feed-yuck st)]
+        (spend fed 1)
+        (popup st "Point at a Fluffy near you"))
+
       (= :hay id)
       (if-let [calmed (calm-goat st)]
         (spend calmed 1)
@@ -6382,6 +6450,7 @@
             ($ :li "Buy a Fluffy House at the shop and place it on the ground from the bag; a Fluffy following you moves into an empty house and pays you " house-reward " coins")
             ($ :li "Buy red, yellow or blue paint at the shop, point at a Fluffy near you and use the paint from the bag to colour it; each new colour mixes halfway with the old one, so a blue Fluffy painted yellow turns green")
             ($ :li "Fluffy Candy from the shop works the same way: point at a Fluffy near you and use the candy, and the Fluffy is overjoyed, bouncing, spinning and smiling with hearts around it for a few seconds")
+            ($ :li "Yucky Candy tastes awful: a Fluffy fed one shakes, turns green and grimaces in a cloud of stink for a few seconds, then feels fine again")
             ($ :li "Now and then a Fluffy in a house has a wish, shown by a ! over its house: press E there to hear it. It may have lost a friend, feel sick and want a Healing Potion, want an item, or want a new colour; a granted wish pays " wish-reward " coins and a gift")))
        (when (seen :paper)
          ($ help-section {:title "The newspaper"}

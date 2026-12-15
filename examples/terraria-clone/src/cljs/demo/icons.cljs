@@ -109,6 +109,17 @@
                   "y.......b."
                   ".........."
                   ".........."]}
+   :yuck {:palette {\o "#2e3a12" \g "#7fae4a" \b "#7a5a2a" \d "#5a3f18" \l "#a3c94f"}
+          :rows [".........."
+                 ".........."
+                 "d.......d."
+                 "dd.oooo.dd"
+                 "ddoglgbodd"
+                 "ddobgblodd"
+                 "dd.oooo.dd"
+                 "d.......d."
+                 ".........."
+                 ".........."]}
    :hay {:palette {\y "#e0c060" \l "#f2dc8a" \d "#a8862e" \b "#c0392b"}
          :rows ["..l...l..."
                 ".lyl.lyl.."
