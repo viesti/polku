@@ -98,6 +98,17 @@
                     ".oggbbbppo"
                     "..obbpppo."
                     "...ooooo.."]}
+   :candy {:palette {\o "#5a1a3a" \p "#ff6fae" \w "#ffffff" \y "#ffd54a" \b "#7cd8ff"}
+           :rows [".........."
+                  ".........."
+                  "y.......b."
+                  "yy.oooo.bb"
+                  "yyopwpwobb"
+                  "yyowpwpobb"
+                  "yy.oooo.bb"
+                  "y.......b."
+                  ".........."
+                  ".........."]}
    :hay {:palette {\y "#e0c060" \l "#f2dc8a" \d "#a8862e" \b "#c0392b"}
          :rows ["..l...l..."
                 ".lyl.lyl.."

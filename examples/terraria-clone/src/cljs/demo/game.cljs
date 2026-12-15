@@ -44,6 +44,7 @@
 (def ore-item {:id :ore :name "Iron Ore" :icon "🪨"})
 (def hay-item {:id :hay :name "Hay" :icon "🌾"})
 (def rainbow-item {:id :rainbow :name "Rainbow Gold" :icon "🌈"})
+(def candy-item {:id :candy :name "Fluffy Candy" :icon "🍬"})
 (def climb-v 2.2)
 
 (def player-w 18)
@@ -2472,10 +2473,10 @@
      :vx 0 :vy 0 :facing 1 :walked 0 :ground? false :swing 0 :hp max-hp}))
 
 (def buy-prices
-  {:potion 10 :rope 3 :torch 5 :house 50 :paint-red 10 :paint-yellow 10 :paint-blue 10})
+  {:potion 10 :rope 3 :torch 5 :house 50 :candy 2 :paint-red 10 :paint-yellow 10 :paint-blue 10})
 
 (def buy-amounts
-  {:potion 1 :rope 1 :torch 1 :house 1 :paint-red 1 :paint-yellow 1 :paint-blue 1})
+  {:potion 1 :rope 1 :torch 1 :house 1 :candy 1 :paint-red 1 :paint-yellow 1 :paint-blue 1})
 
 (def house-item {:id :house :name "Fluffy House"})
 
@@ -2500,6 +2501,7 @@
   [id]
   (select-keys (or (first (filter #(= id (:id %)) loot))
                    (when (= id :house) house-item)
+                   (when (= id :candy) candy-item)
                    (paints id)
                    (star-items id))
                [:id :name]))
@@ -5274,23 +5276,29 @@
     (:red? f) ["#ffd6d2" "#e0453d" "#ff8a80"]
     :else ["#cfe6ff" "#3d7be8" "#6fa3ff"]))
 
+(defn- aimed-fluffy
+  "Returns [index fluffy] of the Fluffy under the mouse within `fluffy-reach` of the
+  player, or nil."
+  [{:keys [player realm fluffies]}]
+  (let [px (+ (:x player) (/ player-w 2))
+        py (+ (:y player) (/ player-h 2))
+        [ax ay] (:aim-at player)]
+    (when ax
+      (->> (map-indexed vector fluffies)
+           (filter (fn [[_ f]]
+                     (and (= realm (:realm f))
+                          (not (:alien? f))
+                          (<= (js/Math.hypot (- (:x f) ax) (- (:y f) ay)) (+ fluffy-r 8))
+                          (<= (js/Math.hypot (- (:x f) px) (- (:y f) py)) fluffy-reach))))
+           (sort-by (fn [[_ f]] (js/Math.hypot (- (:x f) ax) (- (:y f) ay))))
+           first))))
+
 (defn- paint-fluffy
   "Paints the Fluffy under the mouse within `fluffy-reach` of the player with the paint
   of `hue`, mixing it halfway with the Fluffy's colour. Returns nil when the mouse
   points at no Fluffy in reach."
-  [{:keys [player realm fluffies] :as st} hue]
-  (let [px (+ (:x player) (/ player-w 2))
-        py (+ (:y player) (/ player-h 2))
-        [ax ay] (:aim-at player)
-        hit (when ax
-              (->> (map-indexed vector fluffies)
-                   (filter (fn [[_ f]]
-                             (and (= realm (:realm f))
-                                  (not (:alien? f))
-                                  (<= (js/Math.hypot (- (:x f) ax) (- (:y f) ay)) (+ fluffy-r 8))
-                                  (<= (js/Math.hypot (- (:x f) px) (- (:y f) py)) fluffy-reach))))
-                   (sort-by (fn [[_ f]] (js/Math.hypot (- (:x f) ax) (- (:y f) ay))))
-                   first))]
+  [st hue]
+  (let [hit (aimed-fluffy st)]
     (when-let [[i f] hit]
       (let [painted (assoc f :hue (mix-hue (fluffy-hue f) hue))]
         (-> st
@@ -5300,6 +5308,27 @@
                           :let [a (* k 0.628)]]
                       {:x (:x f) :y (:y f) :vx (* 2 (js/Math.cos a)) :vy (- (* 2 (js/Math.sin a)) 1)
                        :life 30 :color (second (fluffy-colors painted))})))))))
+
+(def joy-ms 5000)
+
+(def ^:private candy-thanks
+  ["Yum! Thank you!" "Sweet! I love it!" "Candy! Hooray!" "Mmm, my favourite!" "Nom nom! Thanks!"])
+
+(defn- feed-fluffy
+  "Gives a candy to the Fluffy under the mouse within `fluffy-reach` of the player,
+  making it joyful for `joy-ms`: it bounces, spins, smiles and floats hearts. Returns
+  nil when the mouse points at no Fluffy in reach."
+  [st]
+  (when-let [[i f] (aimed-fluffy st)]
+    (-> st
+        (assoc-in [:fluffies i :joy] (+ (:clock st 0) joy-ms))
+        (update :particles into
+                (for [k (range 12)
+                      :let [a (* k 0.524)]]
+                  {:x (:x f) :y (:y f) :vx (* 2 (js/Math.cos a)) :vy (- (* 2 (js/Math.sin a)) 1)
+                   :life 30 :color (nth ["#ff6fae" "#ffd54a" "#7cd8ff" "#a070ff"] (mod k 4))}))
+        (update :popups conj {:text (rand-nth candy-thanks) :icon :heart
+                              :x (:x f) :y (- (:y f) 22) :life 150}))))
 
 (defn- quest-friend?
   "Checks that Fluffy `i` is the lost friend of the quest in progress."
@@ -6001,17 +6030,40 @@
             :when (and (= realm (:realm f)) (not (:alien? f)) (not (off-screen? ctx sx sy 30)))
             :let [home (and (:home f) (not out?))
                   colors (fluffy-colors f)
-                  ;; the wings take one of nine shapes, so each look is drawn only once
-                  flap (/ (js/Math.round (* 8 (js/Math.abs (js/Math.sin (+ (/ clock 70) phase))))) 8)
-                  sprite (cached-sprite (str "fluffy|" (first colors) (second colors) "|" home "|" (if home 0 flap))
+                  ;; a Fluffy that just got candy is joyful: it bounces, spins once a
+                  ;; second, smiles and floats hearts
+                  left (- (:joy f 0) clock)
+                  joy? (pos? left)
+                  age (- joy-ms left)
+                  flap (if joy?
+                         (/ (js/Math.round (* 8 (js/Math.abs (js/Math.sin (/ clock 35))))) 8)
+                         ;; the wings take one of nine shapes, so each look is drawn only once
+                         (/ (js/Math.round (* 8 (js/Math.abs (js/Math.sin (+ (/ clock 70) phase))))) 8))
+                  sprite (cached-sprite (str "fluffy|" (first colors) (second colors) "|" home "|" (if home 0 flap) "|" joy?)
                                         scale 48 40 24 20
-                                        #(paint-fluffy! % colors home flap))]]
-      (.drawImage ctx sprite (- sx 24) (- sy 20) 48 40))))
+                                        #(paint-fluffy! % colors home flap joy?))]]
+      (if joy?
+        (let [hop (* 10 (js/Math.abs (js/Math.sin (/ age 160))))
+              spin (* 2 js/Math.PI (min 1 (/ (mod age 1000) 450)))]
+          (.save ctx)
+          (.translate ctx sx (- sy hop))
+          (.rotate ctx spin)
+          (.drawImage ctx sprite -24 -20 48 40)
+          (.restore ctx)
+          ;; hearts drift up and fade around the Fluffy
+          (doseq [k (range 4)
+                  :let [p (mod (+ (/ age 1200) (/ k 4)) 1)
+                        hx (+ sx (* 14 (js/Math.sin (+ (* k 1.7) (* p 5)))) -5)
+                        hy (- sy 8 (* 34 p))]]
+            (set! (.-globalAlpha ctx) (* (- 1 p) (min 1 (/ left 600))))
+            (icons/draw! ctx :heart (js/Math.round hx) (js/Math.round hy) 1)
+            (set! (.-globalAlpha ctx) 1)))
+        (.drawImage ctx sprite (- sx 24) (- sy 20) 48 40)))))
 
 (defn- paint-fluffy!
   "Draws a Fluffy with colours `[wing body shine]` centred on the origin, wings spread
   by `flap` from 0 to 1, or a little smaller with its wings folded when `home`."
-  [^js ctx [wing body shine] home flap]
+  [^js ctx [wing body shine] home flap happy]
   (let [disc (fn [cx cy r]
                (.beginPath ctx)
                (.arc ctx cx cy r 0 (* 2 js/Math.PI))
@@ -6033,19 +6085,32 @@
     (set! (.-fillStyle ctx) "rgba(255,140,180,0.75)")
     (disc -6.5 3 2)
     (disc 6.5 3 2)
-    (doseq [side [-1 1]]
-      (set! (.-fillStyle ctx) "#ffffff")
-      (disc (* side 3.8) -1 3.6)
-      (set! (.-fillStyle ctx) "#10204a")
-      (disc (* side 3.6) -0.4 2.6)
-      (set! (.-fillStyle ctx) "#ffffff")
-      (disc (+ (* side 3.6) 1) -1.6 1)
-      (disc (- (* side 3.6) 0.8) 0.6 0.5))
     (set! (.-strokeStyle ctx) "#10204a")
-    (set! (.-lineWidth ctx) 1)
-    (.beginPath ctx)
-    (.arc ctx 0 3.5 1.6 0.2 (- js/Math.PI 0.2))
-    (.stroke ctx)
+    (if happy
+      ;; smiling eyes closed in happy arcs and a wide open smile
+      (do (set! (.-lineWidth ctx) 1.6)
+          (doseq [side [-1 1]]
+            (.beginPath ctx)
+            (.arc ctx (* side 3.8) 0 2.6 (+ js/Math.PI 0.3) (- (* 2 js/Math.PI) 0.3))
+            (.stroke ctx))
+          (set! (.-fillStyle ctx) "#10204a")
+          (.beginPath ctx)
+          (.arc ctx 0 3 3 0 js/Math.PI)
+          (.fill ctx)
+          (set! (.-fillStyle ctx) "#ff6f8a")
+          (disc 0 4.6 1.3))
+      (do (doseq [side [-1 1]]
+            (set! (.-fillStyle ctx) "#ffffff")
+            (disc (* side 3.8) -1 3.6)
+            (set! (.-fillStyle ctx) "#10204a")
+            (disc (* side 3.6) -0.4 2.6)
+            (set! (.-fillStyle ctx) "#ffffff")
+            (disc (+ (* side 3.6) 1) -1.6 1)
+            (disc (- (* side 3.6) 0.8) 0.6 0.5))
+          (set! (.-lineWidth ctx) 1)
+          (.beginPath ctx)
+          (.arc ctx 0 3.5 1.6 0.2 (- js/Math.PI 0.2))
+          (.stroke ctx)))
     (.restore ctx)))
 
 (defn- draw-fluffy-glow
@@ -6182,6 +6247,11 @@
         (spend painted 1)
         (popup st "Point at a Fluffy near you"))
 
+      (= :candy id)
+      (if-let [fed (feed-fluffy st)]
+        (spend fed 1)
+        (popup st "Point at a Fluffy near you"))
+
       (= :hay id)
       (if-let [calmed (calm-goat st)]
         (spend calmed 1)
@@ -6311,6 +6381,7 @@
             ($ :li "Rare blue Fluffies hide in caves around the world; press E next to one to make it follow you, and E again to let it wait")
             ($ :li "Buy a Fluffy House at the shop and place it on the ground from the bag; a Fluffy following you moves into an empty house and pays you " house-reward " coins")
             ($ :li "Buy red, yellow or blue paint at the shop, point at a Fluffy near you and use the paint from the bag to colour it; each new colour mixes halfway with the old one, so a blue Fluffy painted yellow turns green")
+            ($ :li "Fluffy Candy from the shop works the same way: point at a Fluffy near you and use the candy, and the Fluffy is overjoyed, bouncing, spinning and smiling with hearts around it for a few seconds")
             ($ :li "Now and then a Fluffy in a house has a wish, shown by a ! over its house: press E there to hear it. It may have lost a friend, feel sick and want a Healing Potion, want an item, or want a new colour; a granted wish pays " wish-reward " coins and a gift")))
        (when (seen :paper)
          ($ help-section {:title "The newspaper"}
