@@ -525,6 +525,9 @@
         bonus (items/power-bonus inventory)
         gear  {:armor armor :bonus bonus}
         temple? (= mode :temple)
+        ;; whether a companion fights along; effects that pay rewards depend on
+        ;; this and not on the companion itself, whose coins change with them
+        duo? (some? ally)
         ;; the invited companion: its powers, and its gear, which does not wear
         ally-powers (use-memo #(when ally
                                  (cond-> (element-powers (:element ally))
@@ -576,11 +579,11 @@
      (fn []
        (when (and (pos? defeated) (not temple?))
          ;; two wizards share the coins
-         (if (and ally set-ally-inventory!)
+         (if (and duo? set-ally-inventory!)
            (do (set-inventory! #(update % :coins + (/ coins-per-win 2)))
                (set-ally-inventory! #(update % :coins + (/ coins-per-win 2))))
            (set-inventory! #(update % :coins + coins-per-win)))))
-     [defeated set-inventory! temple? ally set-ally-inventory!])
+     [defeated set-inventory! temple? duo? set-ally-inventory!])
     ;; a freed villager gives each wizard a reward
     (let [freed-id (:id (:freed game))]
       (use-effect
@@ -588,9 +591,9 @@
          (when freed-id
            (audio/play! :unlock)
            (set-inventory! #(update % :coins + captive-reward))
-           (when (and ally set-ally-inventory!)
+           (when (and duo? set-ally-inventory!)
              (set-ally-inventory! #(update % :coins + captive-reward)))))
-       [freed-id set-inventory! ally set-ally-inventory!]))
+       [freed-id set-inventory! duo? set-ally-inventory!]))
     ;; armour wears with each hit taken, weapons with each attacking power
     (let [hit-id  (:id wizard-hit)
           hit-id  (when (= :main (:hit-who game)) hit-id)
@@ -863,9 +866,7 @@
                   (for [x (range 10 124 16)]
                     ($ :rect {:key x :x x :y 14 :width 6 :height 136 :fill "#a16207" :stroke "#451a03" :strokeWidth 1.5}))
                   ($ :rect {:x 56 :y 70 :width 16 :height 14 :rx 2 :fill "#71717a" :stroke "#3f3f46" :strokeWidth 2})
-                  ($ :path {:d "M59 70 V64 Q64 58 69 64 V70" :stroke "#3f3f46" :strokeWidth 3 :fill "none"})))
-            ($ gold-button {:on-click #(set-game! free-captive) :sound :chime :class "mt-2 text-lg"}
-               "🔓 Vapauta")))
+                  ($ :path {:d "M59 70 V64 Q64 58 69 64 V70" :stroke "#3f3f46" :strokeWidth 3 :fill "none"})))))
 
        ;; the freed villager thanks the wizards and goes home
        (when-let [{:keys [id look]} (when (= phase :walking) (:freed game))]
@@ -888,7 +889,11 @@
             ($ :p {:class "font-display text-lg font-bold tracking-wider"
                    :style {:color (if ally-turn? (accent (:element ally)) color)}}
                (str "✦ Vuorossa: " (if ally-turn? (:name a) (or (not-empty wizard-name) "Velho")) " ✦")))
-          ($ :div {:class (str "flex flex-wrap justify-center gap-2" (when ally-turn? " hidden"))}
+          ;; at a cage the powers make way for opening it
+          (when (= phase :rescue)
+            ($ gold-button {:on-click #(set-game! free-captive) :sound :chime :class "px-8 text-2xl"}
+               "🔓 Vapauta kyläläinen"))
+          ($ :div {:class (str "flex flex-wrap justify-center gap-2" (when (or ally-turn? (= phase :rescue)) " hidden"))}
              (for [{:keys [icon name shield] :as power} powers
                    :when (unlocked? power game-xp)
                    :let [cost      (power-cost game power)
@@ -908,7 +913,7 @@
                   ($ :span {:class "font-fell text-sm text-amber-100/80"}
                      (str cost "✦" (when shield " 🛡") (when (:heal power) (str " 💚+" (:heal power))))))))
           ;; the companion's powers, on its turn
-          (when-let [a (when ally-turn? (:ally game))]
+          (when-let [a (when (and ally-turn? (not= phase :rescue)) (:ally game))]
             (let [acolor (accent (:element ally))]
               ($ :div {:class "flex flex-wrap items-center justify-center gap-2"}
                  (for [{:keys [icon name shield] :as power} (:powers a)

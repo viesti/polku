@@ -38,6 +38,25 @@
 
 (def inventory-key (difficulty/save-key "inventory"))
 
+;; Two-player rewards were once paid over and over. This sets every wizard's
+;; coins, in both modes, to 50 once, keeping the items, and reloads the page so
+;; nothing still open saves the old amount back.
+(def ^:private coin-reset-key "witch-maker/coin-reset-1")
+
+(defonce ^:private coin-reset
+  (when-not (js/localStorage.getItem coin-reset-key)
+    (doseq [i (range (.-length js/localStorage))
+            :let [k (.key js/localStorage i)]
+            :when (and (.startsWith k "witch-maker/") (.endsWith k "inventory"))]
+      (try
+        (let [inv (js/JSON.parse (js/localStorage.getItem k))]
+          (set! (.-coins inv) 50)
+          (js/localStorage.setItem k (js/JSON.stringify inv)))
+        (catch :default _ nil)))
+    (js/localStorage.setItem coin-reset-key "1")
+    (js/setTimeout #(.reload js/location) 0)
+    true))
+
 (declare put-on)
 
 (defn load-inventory

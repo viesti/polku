@@ -113,7 +113,63 @@
    :fisher    {:tunic "#1d4ed8" :dark "#1e3a8a" :hair "#713f12"}
    :weaver    {:tunic "#be123c" :dark "#881337" :hair "#facc15"}
    :shepherd  {:tunic "#92400e" :dark "#451a03" :hair "#d6d3d1"}
-   :herbwitch {:tunic "#166534" :dark "#052e16" :hair "#e5e7eb"}})
+   :herbwitch {:tunic "#166534" :dark "#052e16" :hair "#e5e7eb"}
+   ;; only met in cages on the forest path
+   :baker     {:tunic "#fde68a" :dark "#b45309" :hair "#7c2d12"}
+   :farmer    {:tunic "#e0f2fe" :dark "#0c4a6e" :hair "#a16207"}
+   :noble     {:tunic "#6b21a8" :dark "#3b0764" :hair "#fef3c7"}})
+
+(defn- outfit
+  "Clothes drawn over the tunic, different for everyone."
+  [look]
+  (case look
+    ;; short sleeves and trousers
+    :smith     ($ :g
+                  ($ :path {:d "M36 56 L64 56 L66 64 L34 64 Z" :fill "#78716c"})
+                  ($ :path {:d "M40 118 L49 118 L49 124 L40 124 Z M51 118 L60 118 L60 124 L51 124 Z" :fill "#1c1917"}))
+    ;; a buttoned waistcoat and a cape
+    :merchant  ($ :g
+                  ($ :path {:d "M36 56 Q24 90 30 122 L34 122 L38 60 Z M64 56 Q76 90 70 122 L66 122 L62 60 Z" :fill "#7f1d1d"})
+                  ($ :path {:d "M42 58 L58 58 L60 100 L40 100 Z" :fill "#a16207"})
+                  (for [y [66 76 86 96]] ($ :circle {:key y :cx 50 :cy y :r 1.8 :fill "#fde047"})))
+    ;; a floury apron
+    :miller    ($ :g
+                  ($ :path {:d "M38 62 L62 62 L66 120 L34 120 Z" :fill "#fafaf9" :stroke "#d6d3d1" :strokeWidth 1.5})
+                  (for [[x y] [[42 80] [56 92] [47 108] [60 74]]] ($ :circle {:key x :cx x :cy y :r 2.5 :fill "#e7e5e4"})))
+    ;; a striped woollen jumper
+    :fisher    ($ :g (for [y [62 72 82 98 108]]
+                       ($ :path {:key y :d (str "M" (- 37 (/ (- y 56) 9)) " " y " H" (+ 63 (/ (- y 56) 9))) :stroke "#f8fafc" :strokeWidth 4})))
+    ;; a polka-dot dress
+    :weaver    ($ :g (for [[x y] [[42 66] [56 70] [48 82] [38 100] [60 96] [50 112] [34 126] [66 124] [44 132] [58 134]]]
+                       ($ :circle {:key (str x y) :cx x :cy y :r 2.6 :fill "#fde68a"})))
+    ;; a woolly cloak
+    :shepherd  ($ :g
+                  ($ :path {:d "M34 56 Q22 92 28 124 L72 124 Q78 92 66 56 Q50 64 34 56 Z" :fill "#e7e5e4" :opacity 0.9})
+                  (for [[x y] [[32 80] [68 82] [30 104] [70 106] [36 120] [64 120]]]
+                    ($ :circle {:key (str x y) :cx x :cy y :r 5 :fill "#f5f5f4"})))
+    ;; patches and a belt pouch
+    :herbwitch ($ :g
+                  ($ :rect {:x 40 :y 104 :width 10 :height 9 :fill "#a16207" :transform "rotate(-8 45 108)"})
+                  ($ :rect {:x 56 :y 120 :width 9 :height 8 :fill "#7c3aed" :transform "rotate(6 60 124)"})
+                  ($ :path {:d "M58 92 h10 v10 q-5 4 -10 0 Z" :fill "#78350f"}))
+    ;; a white apron and a chef's hat
+    :baker     ($ :g
+                  ($ :path {:d "M38 60 L62 60 L66 122 L34 122 Z" :fill "#ffffff" :stroke "#e5e7eb" :strokeWidth 1.5})
+                  ($ :path {:d "M38 30 Q34 12 44 14 Q50 4 56 14 Q66 12 62 30 Z" :fill "#ffffff" :stroke "#e5e7eb" :strokeWidth 1.5}))
+    ;; dungarees and a straw hat
+    :farmer    ($ :g
+                  ($ :path {:d "M40 66 L60 66 L62 92 L72 124 L28 124 L38 92 Z" :fill "#1d4ed8"})
+                  ($ :path {:d "M40 66 L38 56 M60 66 L62 56" :stroke "#1d4ed8" :strokeWidth 4})
+                  ($ :ellipse {:cx 50 :cy 28 :rx 24 :ry 6 :fill "#facc15" :stroke "#ca8a04" :strokeWidth 1.5})
+                  ($ :path {:d "M38 28 Q50 12 62 28 Z" :fill "#fde047" :stroke "#ca8a04" :strokeWidth 1.5}))
+    ;; a purple cloak with gold trim and a feathered hat
+    :noble     ($ :g
+                  ($ :path {:d "M34 56 Q20 96 26 126 L32 126 L40 60 Z M66 56 Q80 96 74 126 L68 126 L60 60 Z" :fill "#4c1d95" :stroke "#facc15" :strokeWidth 1.5})
+                  ($ :path {:d "M44 58 L56 58 L50 70 Z" :fill "#ffffff"})
+                  ($ :ellipse {:cx 50 :cy 26 :rx 18 :ry 5 :fill "#3b0764"})
+                  ($ :path {:d "M38 26 Q50 12 62 26 Z" :fill "#581c87"})
+                  ($ :path {:d "M58 20 Q74 2 82 8 Q72 12 62 24 Z" :fill "#f87171"}))
+    nil))
 
 (defn- prop [look]
   (case look
@@ -162,7 +218,7 @@
   "One villager; `walking?` makes the legs step."
   [{:keys [look walking?]}]
   (let [{:keys [tunic dark hair]} (looks look)
-        long? (#{:weaver :herbwitch} look)
+        long? (#{:weaver :herbwitch :noble} look)
         leg   (fn [x delay]
                 ($ :rect {:x x :y 118 :width 9 :height 28 :rx 3 :fill "#3f2a14"
                           :style {:transformBox "fill-box" :transformOrigin "top center"
@@ -174,6 +230,7 @@
        ($ :path {:d (if long? "M36 56 L64 56 L76 140 L24 140 Z" "M36 56 L64 56 L72 124 L28 124 Z") :fill tunic})
        ($ :path {:d (if long? "M24 140 L76 140 L74 134 L26 134 Z" "M28 124 L72 124 L71 118 L29 118 Z") :fill dark})
        ($ :rect {:x 33 :y 88 :width 34 :height 5 :fill dark})
+       (outfit look)
        ;; arms
        ($ :path {:d "M38 58 Q26 76 30 100" :stroke dark :strokeWidth 9 :strokeLinecap "round" :fill "none"})
        ($ :path {:d "M62 58 Q74 76 70 100" :stroke dark :strokeWidth 9 :strokeLinecap "round" :fill "none"})
