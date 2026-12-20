@@ -1,0 +1,313 @@
+@import url("https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@400;700&family=IM+Fell+English:ital@0;1&display=swap");
+@import "tailwindcss" source(none);
+@source "../cljs";
+
+@theme {
+  --font-display: "Cinzel Decorative", "Cinzel", Georgia, serif;
+  --font-fell: "IM Fell English", Georgia, serif;
+}
+
+/* Adventure scene animations */
+@keyframes scroll-left { to { transform: translateX(-25%); } }
+@keyframes firefly {
+  0%, 100% { transform: translate(0, 0); opacity: 0.2; }
+  50% { transform: translate(14px, -18px); opacity: 1; }
+}
+@keyframes walk-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes spell-fly {
+  from { left: 24%; opacity: 1; transform: scale(0.6); }
+  80% { opacity: 1; }
+  to { left: 70%; opacity: 0; transform: scale(1.4); }
+}
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(10px); }
+  50% { transform: translateX(-8px); }
+  75% { transform: translateX(5px); }
+}
+@keyframes float-up { 0% { transform: translate(-50%, 0); opacity: 0; } 1% { transform: translate(-50%, 0); opacity: 1; } to { transform: translate(-50%, -50px); opacity: 0; } }
+@keyframes enemy-enter { from { transform: translateX(60vw); } to { transform: translateX(0); } }
+@keyframes lunge { 0%, 100% { transform: translateX(0); } 40% { transform: translateX(-50px); } }
+@keyframes fade-out { to { opacity: 0; transform: translateY(20px) scale(0.8); } }
+@keyframes ghost-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+@keyframes hurt {
+  0%, 100% { filter: none; }
+  30% { filter: drop-shadow(0 0 14px #ef4444) brightness(1.4); }
+}
+@keyframes unlock-pop {
+  0% { opacity: 0; transform: scale(0.6); }
+  10% { opacity: 1; transform: scale(1.08); }
+  15% { transform: scale(1); }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* Spells in the forest */
+@keyframes bolt-fly {
+  from { left: var(--from); opacity: 0.2; transform: translate(-50%, 50%) scale(0.5); }
+  15% { opacity: 1; }
+  85% { opacity: 1; transform: translate(-50%, 50%) scale(1); }
+  to { left: var(--to); opacity: 0; transform: translate(-50%, 50%) scale(1.6); }
+}
+@keyframes beam-grow {
+  0% { transform: translateY(50%) scaleX(0); opacity: 1; }
+  40% { transform: translateY(50%) scaleX(1); opacity: 1; }
+  100% { transform: translateY(50%) scaleX(1); opacity: 0; }
+}
+@keyframes flicker { 0%, 100% { opacity: 0.9; } 50% { opacity: 0.4; } }
+@keyframes wall-rise {
+  0% { transform: scaleY(0); opacity: 1; }
+  30% { transform: scaleY(1.06); }
+  40% { transform: scaleY(1); }
+  80% { opacity: 1; }
+  100% { transform: scaleY(1); opacity: 0; }
+}
+@keyframes fall {
+  from { transform: translateY(-280px); opacity: 0; }
+  20% { opacity: 1; }
+  to { transform: translateY(0); opacity: 0; }
+}
+@keyframes strike { 0%, 100% { opacity: 0; } 8%, 30%, 55% { opacity: 1; } 18%, 42% { opacity: 0.25; } }
+@keyframes wave-move {
+  from { left: var(--from); opacity: 0; transform: translateX(-50%) scaleY(0.4); }
+  20% { opacity: 1; transform: translateX(-50%) scaleY(1); }
+  80% { opacity: 1; }
+  to { left: var(--to); opacity: 0; transform: translateX(-50%) scaleY(1); }
+}
+@keyframes spin-fade {
+  0% { transform: translate(-50%, 50%) rotate(0deg) scale(0.2); opacity: 0; }
+  20% { transform: translate(-50%, 50%) rotate(200deg) scale(1); opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translate(-50%, 50%) rotate(900deg) scale(1.2); opacity: 0; }
+}
+@keyframes scene-shake {
+  0%, 100% { transform: translate(0, 0); }
+  10%, 50%, 90% { transform: translate(-9px, 3px); }
+  30%, 70% { transform: translate(9px, -3px); }
+}
+@keyframes spike-rise {
+  0% { transform: translateX(-50%) scaleY(0); opacity: 1; }
+  30% { transform: translateX(-50%) scaleY(1.1); }
+  40% { transform: translateX(-50%) scaleY(1); }
+  80% { opacity: 1; }
+  100% { transform: translateX(-50%) scaleY(1); opacity: 0; }
+}
+@keyframes bubble {
+  0% { transform: translate(-50%, 50%) scale(0.3); opacity: 0; }
+  30% { transform: translate(-50%, 50%) scale(1.05); opacity: 1; }
+  100% { transform: translate(-50%, 50%) scale(1.15); opacity: 0; }
+}
+@keyframes draw-line { from { stroke-dashoffset: var(--len); } to { stroke-dashoffset: 0; } }
+@keyframes fade-late { 0% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes screen-flash { 0% { opacity: 0; } 15% { opacity: 0.85; } 100% { opacity: 0; } }
+@keyframes darken { 0% { opacity: 0; } 30%, 60% { opacity: 0.85; } 100% { opacity: 0; } }
+@keyframes dash-there-back {
+  0% { left: var(--from); opacity: 0; }
+  10% { opacity: 1; }
+  45%, 55% { left: var(--to); }
+  90% { opacity: 1; }
+  100% { left: var(--from); opacity: 0; }
+}
+@keyframes rise-up { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-80px); opacity: 0; } }
+
+/* Changing the element */
+@keyframes pop-in {
+  0% { transform: scale(0.6); opacity: 0; }
+  60% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); }
+}
+@keyframes flame-column {
+  0% { transform: translateX(-50%) scaleY(0); opacity: 1; }
+  25% { transform: translateX(-50%) scaleY(1); opacity: 1; }
+  58% { transform: translateX(-50%) scaleY(1.05); opacity: 1; }
+  80% { transform: translateX(-50%) translateY(-15%) scaleY(1.1); opacity: 0.55; }
+  100% { transform: translateX(-50%) translateY(-35%) scaleY(0.5); opacity: 0; }
+}
+@keyframes flame-flicker {
+  0% { transform: scale(1, 1); }
+  13% { transform: scale(1.02, 1.07); }
+  22% { transform: scale(0.98, 0.95); }
+  37% { transform: scale(1.01, 1.04); }
+  48% { transform: scale(0.99, 0.97); }
+  61% { transform: scale(1.03, 1.09); }
+  74% { transform: scale(0.98, 0.96); }
+  88% { transform: scale(1, 1.05); }
+  100% { transform: scale(1, 1); }
+}
+@keyframes flame-lick {
+  0% { transform: scaleY(0.4); opacity: 0.6; }
+  18% { transform: scaleY(1.3) translateX(1px); opacity: 1; }
+  35% { transform: scaleY(0.7) translateX(-1px); opacity: 0.8; }
+  52% { transform: scaleY(1.5); opacity: 1; }
+  70% { transform: scaleY(0.5) translateX(1px); opacity: 0.5; }
+  85% { transform: scaleY(1.1); opacity: 0.9; }
+  100% { transform: scaleY(0.4); opacity: 0.6; }
+}
+@keyframes spark-up {
+  0% { transform: translate(0, 0); opacity: 1; }
+  100% { transform: translate(var(--dx, 0px), -120px); opacity: 0; }
+}
+
+/* Enemies going over to the wizard to strike (--reach is the distance, negative = left) */
+@keyframes attack-scurry {
+  0% { transform: translateX(0); }
+  40% { transform: translateX(var(--reach)) rotate(-4deg); }
+  45% { transform: translateX(calc(var(--reach) - 20px)) rotate(-14deg); }
+  55% { transform: translateX(var(--reach)) rotate(0deg); }
+  100% { transform: translateX(0); }
+}
+@keyframes attack-leap {
+  0% { transform: translate(0, 0); }
+  22% { transform: translate(calc(var(--reach) * 0.5), -90px) rotate(-10deg); }
+  44% { transform: translate(var(--reach), 0) rotate(4deg); }
+  56% { transform: translate(var(--reach), 0); }
+  80% { transform: translate(calc(var(--reach) * 0.4), -40px); }
+  100% { transform: translate(0, 0); }
+}
+@keyframes attack-run {
+  0% { transform: translate(0, 0); }
+  10% { transform: translate(calc(var(--reach) * 0.2), -8px); }
+  20% { transform: translate(calc(var(--reach) * 0.45), 0); }
+  30% { transform: translate(calc(var(--reach) * 0.7), -8px); }
+  40% { transform: translate(var(--reach), 0) rotate(8deg); }
+  46% { transform: translate(calc(var(--reach) - 16px), 0) rotate(-18deg); }
+  58% { transform: translate(var(--reach), 0) rotate(0deg); }
+  100% { transform: translate(0, 0); }
+}
+@keyframes attack-shamble {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  12% { transform: translate(calc(var(--reach) * 0.2), 4px) rotate(-5deg); }
+  24% { transform: translate(calc(var(--reach) * 0.45), 0) rotate(4deg); }
+  36% { transform: translate(calc(var(--reach) * 0.75), 4px) rotate(-5deg); }
+  44% { transform: translate(var(--reach), 0) rotate(2deg); }
+  48% { transform: translate(calc(var(--reach) - 18px), 0) rotate(-12deg); }
+  56% { transform: translate(var(--reach), 0) rotate(0deg); }
+  100% { transform: translate(0, 0); }
+}
+@keyframes attack-stomp {
+  0% { transform: translate(0, 0); }
+  10% { transform: translate(calc(var(--reach) * 0.15), -6px); }
+  20% { transform: translate(calc(var(--reach) * 0.3), 0); }
+  30% { transform: translate(calc(var(--reach) * 0.55), -6px); }
+  40% { transform: translate(calc(var(--reach) * 0.8), 0); }
+  46% { transform: translate(var(--reach), -18px) rotate(6deg); }
+  50% { transform: translate(calc(var(--reach) - 14px), 6px) rotate(-10deg); }
+  62% { transform: translate(var(--reach), 0) rotate(0deg); }
+  100% { transform: translate(0, 0); }
+}
+@keyframes cast-back {
+  0%, 100% { transform: translateY(0) scale(1); filter: none; }
+  40% { transform: translateY(-10px) scale(1.08); filter: drop-shadow(0 0 16px #a855f7); }
+}
+@keyframes knockback {
+  0%, 100% { transform: translateX(0) rotate(0deg); filter: none; }
+  20% { transform: translateX(-40px) rotate(-8deg); filter: drop-shadow(0 0 14px #ef4444) brightness(1.3); }
+  45% { transform: translateX(-30px) rotate(-4deg); }
+}
+@keyframes bar-flash { 0% { opacity: 0; } 15% { opacity: 0.85; } 100% { opacity: 0; } }
+
+/* Thorny bushes covering the screen on the way to the village */
+@keyframes bush-cover {
+  0% { transform: scale(0) rotate(-20deg); }
+  45%, 55% { transform: scale(1.6) rotate(0deg); }
+  100% { transform: scale(0) rotate(20deg); }
+}
+
+/* Wizard and pets moving */
+@keyframes foot-step {
+  0%, 100% { transform: translate(-4px, 0); }
+  25% { transform: translate(4px, -5px); }
+  50% { transform: translate(8px, 0); }
+  75% { transform: translate(2px, 0); }
+}
+@keyframes robe-swing { 0%, 100% { transform: skewX(-2.5deg); } 50% { transform: skewX(2.5deg); } }
+@keyframes staff-step {
+  0%, 100% { transform: rotate(-3deg) translateY(0); }
+  25% { transform: rotate(0deg) translateY(-6px); }
+  50% { transform: rotate(3deg) translateY(0); }
+  75% { transform: rotate(0deg) translateY(-2px); }
+}
+@keyframes beard-sway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
+@keyframes wizard-walk {
+  0%, 50%, 100% { transform: translateY(0) rotate(0deg); }
+  25% { transform: translateY(-5px) rotate(-1.5deg); }
+  75% { transform: translateY(-5px) rotate(1.5deg); }
+}
+@keyframes wizard-breathe { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(1.015); } }
+@keyframes wizard-trudge {
+  0%, 100% { transform: translateY(2px) rotate(6deg); }
+  30% { transform: translateY(-2px) rotate(4deg); }
+  55% { transform: translateY(3px) rotate(8deg); }
+  80% { transform: translateY(2px) rotate(6deg); }
+}
+@keyframes puff {
+  0% { transform: translate(0, 0) scale(0.4); opacity: 0; }
+  20% { opacity: 0.8; }
+  100% { transform: translate(18px, -34px) scale(1.4); opacity: 0; }
+}
+@keyframes pet-trot {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  25% { transform: translateY(-7px) rotate(-5deg); }
+  50% { transform: translateY(0) rotate(0deg); }
+  75% { transform: translateY(-7px) rotate(5deg); }
+}
+@keyframes pet-hop {
+  0%, 100% { transform: translateY(0) scale(1.1, 0.88); }
+  15% { transform: translateY(0) scale(0.92, 1.1); }
+  50% { transform: translateY(-34px) rotate(-8deg) scale(1); }
+  85% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes pet-fly {
+  0%, 100% { transform: translateY(-38px) scaleY(1); }
+  25% { transform: translateY(-46px) scaleY(0.78); }
+  50% { transform: translateY(-40px) scaleY(1.05); }
+  75% { transform: translateY(-48px) scaleY(0.8); }
+}
+@keyframes pet-hover {
+  0%, 100% { transform: translateY(-30px) scaleY(1); }
+  50% { transform: translateY(-40px) scaleY(0.88); }
+}
+@keyframes pet-slither {
+  0%, 100% { transform: skewX(-12deg) scaleX(1.04); }
+  50% { transform: skewX(12deg) scaleX(0.94); }
+}
+@keyframes pet-scuttle {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(2px, -2px); }
+  50% { transform: translate(-1px, 0); }
+  75% { transform: translate(2px, -1px); }
+}
+@keyframes pet-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.03, 0.98); } }
+
+/* Flying pets: wings flap only inside a .flying box, at the pace of --flap */
+.spread-wings { display: none; }
+.flying .spread-wings { display: inline; }
+.flying .folded-wings { display: none; }
+.flying .wing { animation: wing-flap var(--flap, 0.4s) ease-in-out infinite; }
+.flying .wing-glide { animation: wing-glide calc(var(--flap, 0.4s) * 4) ease-in-out infinite; }
+.flying .tail { animation: tail-curl calc(var(--flap, 0.4s) * 2) ease-in-out infinite; }
+.flying svg { animation: flap-lift var(--flap, 0.4s) ease-in-out infinite; }
+@keyframes wing-flap {
+  0%, 100% { transform: rotate(var(--up)); }
+  50% { transform: rotate(var(--down)) scaleY(0.85); }
+}
+@keyframes wing-glide {
+  0%, 25%, 50% { transform: rotate(var(--up)); }
+  12%, 37% { transform: rotate(var(--down)) scaleY(0.85); }
+  62%, 100% { transform: rotate(0deg); }
+}
+@keyframes tail-curl { 0%, 100% { transform: rotate(-8deg); } 50% { transform: rotate(8deg); } }
+@keyframes flap-lift {
+  0%, 100% { transform: translateY(3px); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes pet-soar {
+  0%, 100% { transform: translate(0, -40px) rotate(-2deg); }
+  50% { transform: translate(4px, -52px) rotate(2deg); }
+}
+@keyframes pennant-wave { from { transform: skewY(-6deg) scaleX(0.94); } to { transform: skewY(5deg) scaleX(1.04); } }
+@keyframes villager-leg { 0%, 100% { transform: rotate(-14deg); } 50% { transform: rotate(14deg); } }
+@keyframes record-flash {
+  0% { color: #fde047; text-shadow: 0 0 14px #facc15; transform: scale(1.4); }
+  100% { color: inherit; text-shadow: none; transform: scale(1); }
+}

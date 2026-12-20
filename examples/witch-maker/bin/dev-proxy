@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Runs `npm run dev` behind a reverse proxy on one HTTPS name, which forwards /polku/* to port
+# 5077 and /shadow/* to port 9930 (removing the prefix) and everything else to port 3300.
+# Usage: PROXY_HOST=witch-maker.<domain> npm run dev:proxy
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ -z "${PROXY_HOST:-}" ]; then
+  echo "Set PROXY_HOST to the proxy's host name, such as PROXY_HOST=witch-maker.example.com npm run dev:proxy" >&2
+  exit 1
+fi
+
+export POLKU_ENDPOINT=/polku
+export SHADOW_DEVTOOLS_URL="https://$PROXY_HOST/shadow"
+export POLKU_ORIGIN="https://$PROXY_HOST"
+export NO_OPEN=1
+exec npm run dev

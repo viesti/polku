@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx polku *)",
+      "Bash(npx --no-install polku *)",
+      "Bash(curl -s localhost:3300*)",
+      "Bash(curl -s localhost:5077*)",
+      "Bash(curl -s -X * localhost:5077*)",
+      "Bash(sleep *)",
+      "Bash(grep *)",
+      "Bash(tail *)",
+      "mcp__polku",
+      "mcp__chrome-devtools"
+    ]
+  }
+}

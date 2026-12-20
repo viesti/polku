@@ -104,6 +104,7 @@ The examples directory holds apps that an agent built from the blank demo throug
 | [mood-game](examples/mood-game) | A small game in which everyday activities change a character's mood |
 | [terraria-clone](examples/terraria-clone) | A side-scrolling 2D sandbox game with digging, caves, shops, slimes, a boss arena and outer space with aliens |
 | [shopping-list](examples/shopping-list) | Shopping lists with icons per item, stored in PostgreSQL |
+| [witch-maker](examples/witch-maker) | A blank frontend-only app served by shadow-cljs, on its own ports (3300, 5077, 9930) |
 
 Run an example the same way as the demo, from its own directory. They all use ports 3000, 4777 and 5433, so run one at a time.
 

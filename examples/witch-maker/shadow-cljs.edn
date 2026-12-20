@@ -1,0 +1,25 @@
+;; Ports are chosen so that Witch Maker runs next to the other examples: Mine Valley
+;; (examples/terraria-clone) uses 3000, 9630 and 4777, and Roboland 3100, 9730, 9731 and 4877:
+;;   3300  the app, served by shadow-cljs's built-in dev server
+;;   9930  shadow-cljs server: live reload websocket and the shadow-cljs UI
+;;   9931  shadow-cljs nREPL
+;;   5077  the Polku ingest server (npm run polku)
+{:source-paths ["src/cljs" "../../packages/polku/src"]
+ :dependencies [[com.pitch/uix.core "1.4.9"]
+                [com.pitch/uix.dom "1.4.9"]]
+ :nrepl {:port 9931}
+ ;; Loopback only, so a reverse proxy or `tailscale serve` can forward to it
+ :http {:port 9930 :host "localhost"}
+ :dev-http {3300 {:root "resources/public" :host "localhost"}}
+ :builds
+ {:app
+  {:target     :browser
+   :output-dir "resources/public/js"
+   :asset-path "/js"
+   :modules    {:main {:init-fn witch-maker.app/init}}
+   ;; Behind a reverse proxy that forwards a path to port 5077, such as "/polku"
+   :closure-defines {witch-maker.app/polku-endpoint #shadow/env ["POLKU_ENDPOINT" ""]}
+   ;; Live reload connects to port 9930 on the page's host, over wss when the page is https.
+   ;; bin/shadow-watch replaces that address with SHADOW_DEVTOOLS_URL when it is set
+   :devtools   {:watch-dir             "resources/public"
+                :use-document-protocol true}}}}
