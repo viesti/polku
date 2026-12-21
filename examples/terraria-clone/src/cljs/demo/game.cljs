@@ -4546,6 +4546,154 @@
               (.fillText ctx "E: Ride" (+ cx 13) (+ top 10))
               (.restore ctx))))))))
 
+;; woolly sheep graze the valley by day and sleep at night; one fed hay follows the player
+(def sheep-w 22)
+(def sheep-h 18)
+(def max-sheep 6)
+(def sheep-feed-reach (* 5 T))
+
+(defn- spawn-sheep
+  "Returns a sheep standing on the ground at a random column at least 30 tiles from
+  `px`, or nil when that column is too close."
+  [^js tiles px]
+  (let [tx (+ 4 (rand-int (- W 10)))]
+    (when (> (js/Math.abs (- (* tx T) px)) (* 30 T))
+      {:x (+ (* tx T) 2) :y (- (* T (min (ground-row tiles tx) (ground-row tiles (inc tx)))) sheep-h 0.01)
+       :w sheep-w :h sheep-h :vx 0 :vy 0 :ground? false :dir (if (< (js/Math.random) 0.5) -1 1)
+       :turn-in (+ 60 (rand-int 200)) :graze 0 :walked 0 :friendly? false})))
+
+(defn- step-one-sheep
+  "Moves sheep `s` one frame. By day it ambles about, stops to graze and hops now and
+  then; a friendly one trots after the player instead. At night it sleeps where it is."
+  [tiles s player asleep? dt]
+  (let [s (loop [s s n 0]
+            (if (and (< n H) (box-hits? tiles (:x s) (:y s) sheep-w sheep-h))
+              (recur (assoc s :y (- (:y s) T) :vy 0) (inc n))
+              s))
+        {:keys [x dir turn-in graze ground? friendly?]} s
+        dx (- (+ (:x player) (/ player-w 2)) (+ x (/ sheep-w 2)))
+        turn? (<= turn-in 0)
+        follow? (and friendly? (not asleep?))
+        ;; a friendly sheep stops a couple of tiles from the player
+        close? (< (js/Math.abs dx) (+ (* 2 T) (* 6 (mod (:i s 0) 4))))
+        grazing? (and (not follow?) (pos? graze))
+        dir (cond follow? (if close? dir (if (neg? dx) -1 1))
+                  turn? (if (< (js/Math.random) 0.5) -1 1)
+                  :else dir)
+        speed (cond asleep? 0
+                    follow? (if close? 0 (if (> (js/Math.abs dx) (* 12 T)) 3.2 1.9))
+                    grazing? 0
+                    :else 0.6)
+        vx (* dir speed)
+        vy (min max-fall (+ (:vy s) (* gravity dt)))
+        moved (-> s
+                  (assoc :dir dir :vx vx :vy vy
+                         :graze (if (and turn? (< (js/Math.random) 0.5)) (+ 60 (rand-int 150)) (max 0 (- graze dt)))
+                         :turn-in (if turn? (+ 90 (rand-int 240)) (- turn-in dt)))
+                  (as-> m (move-x tiles m (* vx dt)))
+                  (as-> m (move-y tiles m (* vy dt)))
+                  (update :x #(max T (min (- (* T (dec W)) sheep-w) %))))
+        blocked? (and ground? (zero? (:vx moved)) (not (zero? vx)))
+        ;; a friendly sheep jumps after the player when they are well above it
+        above? (and follow? (< (+ (:y player) player-h) (- (:y s) (* 2 T))) (< (js/Math.abs dx) (* 4 T)))]
+    (cond-> (update moved :walked + (js/Math.abs (* (:vx moved) dt)))
+      (and ground? (or blocked? above?)) (assoc :vy -7.6)
+      ;; and now and then a sheep hops for joy
+      (and ground? (not asleep?) (not blocked?) (not grazing?)
+           (< (js/Math.random) (* (if follow? 0.008 0.003) dt)))
+      (assoc :vy -4.5))))
+
+(defn- step-sheep
+  "Keeps `max-sheep` sheep in the valley and moves them while the player is there."
+  [{:keys [realm player sheep] :as st} clock dt]
+  (if (not= realm :overworld)
+    st
+    (let [tiles (get-in st [:worlds :overworld :tiles])
+          px (+ (:x player) (/ player-w 2))
+          asleep? (not (:day? (time-of-day clock)))
+          sheep (or sheep [])
+          new (when (< (count sheep) max-sheep) (spawn-sheep tiles px))]
+      (assoc st :sheep (cond-> (into [] (map-indexed (fn [i s] (step-one-sheep tiles (assoc s :i i) player asleep? dt)))
+                                     sheep)
+                         new (conj new))))))
+
+(defn- feed-sheep
+  "Feeds hay to the nearest sheep within `sheep-feed-reach` of the player that does not
+  follow them yet, which makes it friendly so it follows the player. Returns nil when
+  no such sheep is that close."
+  [{:keys [player sheep realm] :as st}]
+  (let [px (+ (:x player) (/ player-w 2))
+        py (+ (:y player) (/ player-h 2))
+        dist (fn [{:keys [x y]}] (js/Math.hypot (- (+ x (/ sheep-w 2)) px) (- (+ y (/ sheep-h 2)) py)))]
+    (when-let [i (when (= realm :overworld)
+                   (some->> (keep-indexed (fn [i s] (when (and (not (:friendly? s)) (<= (dist s) sheep-feed-reach))
+                                                      [(dist s) i]))
+                                          sheep)
+                            seq (apply min-key first) second))]
+      (let [{:keys [x y]} (get sheep i)]
+        (-> st
+            (update-in [:sheep i] assoc :friendly? true :graze 0)
+            (update :particles into (for [k (range 8)]
+                                      {:x (+ x (* sheep-w (js/Math.random))) :y (+ y (* 6 (js/Math.random)))
+                                       :vx (- (* 2 (js/Math.random)) 1) :vy (- (* -2 (js/Math.random)) 1)
+                                       :life (+ 25 (* 20 (js/Math.random))) :color "#ff7aa8" :i k}))
+            (update :popups conj {:text "Munch! Baa! The sheep follows you now" :x (+ x (/ sheep-w 2)) :y (- y 8) :life 120}))))))
+
+(defn- draw-one-sheep
+  "Draws sheep `s` as a round white woolly sheep with a black face and legs. A sleeping
+  sheep lies down with its eyes shut, and a friendly one has a pink heart over it."
+  [^js ctx {:keys [x y dir vx ground? walked graze friendly?]} asleep? clock cam-x cam-y]
+  (let [sx (js/Math.round (- x cam-x))
+        sy (js/Math.round (- y cam-y))
+        moving? (and ground? (> (js/Math.abs vx) 0.3))
+        swing (if moving? (js/Math.round (* 2 (js/Math.sin (/ walked 3)))) 0)
+        low (if asleep? 5 0)
+        dip (cond asleep? 6 (pos? graze) 4 :else 0)
+        fx (fn [rx rw] (if (pos? dir) (+ sx rx) (- (+ sx sheep-w) rx rw)))
+        rect (fn [color rx ry rw rh]
+               (set! (.-fillStyle ctx) color)
+               (.fillRect ctx (fx rx rw) (+ sy ry) rw rh))
+        disc (fn [color rx ry rr]
+               (set! (.-fillStyle ctx) color)
+               (.beginPath ctx)
+               (.arc ctx (if (pos? dir) (+ sx rx) (- (+ sx sheep-w) rx)) (+ sy ry) rr 0 (* 2 js/Math.PI))
+               (.fill ctx))]
+    ;; legs, tucked away while it sleeps
+    (when-not asleep?
+      (rect "#2a2a2a" (+ 4 swing) 13 3 5)
+      (rect "#2a2a2a" (- 8 swing) 13 3 5)
+      (rect "#2a2a2a" (+ 12 swing) 13 3 5)
+      (rect "#2a2a2a" (- 16 swing) 13 3 5))
+    ;; woolly body of puffs
+    (doseq [[rx ry rr] [[5 9 5] [10 6 5.5] [15 9 5] [10 11 5] [4 12 4] [16 12 4]]]
+      (disc "#d8d8d4" rx (+ ry low 0.8) rr))
+    (doseq [[rx ry rr] [[5 8 4.6] [10 5.5 5] [15 8 4.6] [10 10 4.6]]]
+      (disc "#fbfbf6" rx (+ ry low) rr))
+    (disc "#ffffff" 8 (+ 4 low) 2)
+    ;; black face with ears and eyes
+    (rect "#2a2a2a" 17 (+ 3 dip) 6 7)
+    (rect "#2a2a2a" 16 (+ 2 dip) 2 2)
+    (rect "#2a2a2a" 22 (+ 2 dip) 2 2)
+    (disc "#fbfbf6" 20 (+ 2 dip) 2.5)
+    (if asleep?
+      (rect "#ffffff" 20 (+ 5 dip) 2 1)
+      (do (rect "#ffffff" 20 (+ 4 dip) 2 2)
+          (rect "#000000" 21 (+ 5 dip) 1 1)))
+    (rect "#ff9ab0" 19 (+ 8 dip) 2 1)
+    (when asleep?
+      (let [p (mod (/ clock 1400) 1)]
+        (set! (.-font ctx) "bold 9px system-ui, sans-serif")
+        (set! (.-textAlign ctx) "left")
+        (set! (.-fillStyle ctx) (str "rgba(220,230,255," (- 1 p) ")"))
+        (.fillText ctx "z" (+ sx (/ sheep-w 2) (* 6 p)) (- (+ sy 4) (* 10 p)))
+        (.fillText ctx "Z" (+ sx (/ sheep-w 2) 6 (* 6 p)) (- (+ sy -4) (* 10 p)))))
+    (when friendly?
+      (draw-heart ctx (+ sx (/ sheep-w 2)) (+ sy low -14 (js/Math.round (* 1.5 (js/Math.sin (/ clock 200)))))))))
+
+(defn- draw-sheep [^js ctx sheep clock cam-x cam-y]
+  (let [asleep? (not (:day? (time-of-day clock)))]
+    (doseq [s sheep] (draw-one-sheep ctx s asleep? clock cam-x cam-y))))
+
 (defn- near-player?
   "Checks that the point `x`, `y` lies within `r` pixels of the player's middle."
   [{:keys [player]} x y r]
@@ -4572,7 +4720,8 @@
                 (or (= :space realm) star-shop? (has? :star)) (conj :space)
                 (or (#{:hotland :lava-arena} realm) (:droid-beaten? st)) (conj :hotland)
                 (or (= :mountains realm) (has? :ore) (has? :hay)) (conj :mountains)
-                (or (has? :rainbow) (:home st)) (conj :rainbow))
+                (or (has? :rainbow) (:home st)) (conj :rainbow)
+                (and (= :overworld realm) (some #(near-player? st (:x %) (:y %) (* 25 T)) (:sheep st))) (conj :sheep))
         seen  (or (:seen st) #{})]
     (if (every? seen found)
       st
@@ -6321,9 +6470,12 @@
         (popup st "Point at a Fluffy near you"))
 
       (= :hay id)
-      (if-let [calmed (calm-goat st)]
+      (if-let [calmed (or (calm-goat st) (feed-sheep st))]
         (spend calmed 1)
-        (popup st (if (= :mountains (:realm st)) "No goat nearby wants hay" "Goats live in the mountains")))
+        (popup st (case (:realm st)
+                    :mountains "No goat nearby wants hay"
+                    :overworld "Walk up close to a sheep that does not follow you yet"
+                    "Goats live in the mountains and sheep in the valley")))
 
       (= :torch id)
       (if (place-block! tiles player enemies torch)
@@ -6413,7 +6565,7 @@
   records in `seen`, so the help does not give away what is still to come."
   [{:keys [seen]}]
   (let [seen (or seen #{})
-        hidden (count (remove seen [:rope :slimes :dimension :goo :fluffies :robbers :drones :space :hotland :rainbow :paper]))]
+        hidden (count (remove seen [:rope :slimes :dimension :goo :fluffies :robbers :drones :space :hotland :rainbow :sheep :paper]))]
     ($ :div {:class "max-h-[55vh] overflow-y-auto pr-1"}
        ($ help-section {:title "Controls"}
           ($ :li "A and D or the left and right arrow keys move, Space or the up arrow jumps")
@@ -6464,6 +6616,10 @@
             ($ :li "White mountain goats wander the slopes and leave you be, but hit one with the pickaxe and it gets angry and butts you, sending you flying a long way")
             ($ :li "Golden tufts of hay grow on the grass in the valley and down in the mountain valleys; hit one with the pickaxe to pick it, then use Hay from the bag near an angry goat to calm it")
             ($ :li "Hay given to a calm goat makes it friendly, with a pink heart over it; press E next to it to ride it for about ten seconds, steering with A and D and leaping high with Space, until it bucks you off")))
+       (when (seen :sheep)
+         ($ help-section {:title "Sheep"}
+            ($ :li "Little woolly sheep graze the valley by day, and at night they lie down to sleep where they stand")
+            ($ :li "Walk up to a sheep and use Hay from the bag: it munches the hay, a pink heart appears over it and it follows you around the valley, hopping after you")))
        (when (seen :rainbow)
          ($ help-section {:title "Rainbow Gold"}
             ($ :li "A few small pockets in the cave walls deep under the valley shimmer with Rainbow Gold; dig it with the pickaxe and sell it at the shop for " (prices :rainbow) " coins each")
@@ -7682,7 +7838,7 @@
                                  (flow-ooze! (:tiles world) levels @flips))
                              _ (step-enemies! state (:tiles world) (:surface world) light dt)
                              _ (step-boss! state (:tiles world) dt)
-                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-lava-rise dt) find-songs (step-robbers clock dt) (step-goats dt) (step-paper clock dt) sow-old-hay sow-old-rainbow discover))
+                             _ (swap! state #(-> % (step-fluffies clock dt) settle-fluffies check-colour-wish offer-quest (step-sky dt) (step-space dt) (step-mothership dt) step-hotland (step-lava-rise dt) find-songs (step-robbers clock dt) (step-goats dt) (step-sheep clock dt) (step-paper clock dt) sow-old-hay sow-old-rainbow discover))
                              _ (set-quest! (:quest @state))
                              _ (when (and (= :slime (:realm @state)) (:gate-open? @state)
                                           (touching? player (assoc (:gate world) :w gate-w :h gate-h)))
@@ -7769,6 +7925,7 @@
                              (when-let [ship (:ship @state)] (draw-ship ctx ship t cam-x cam-y))
                              (draw-drones ctx (:drones @state) t cam-x cam-y)
                              (draw-robbers ctx (:robbers @state) cam-x cam-y)
+                             (draw-sheep ctx (:sheep @state) clock cam-x cam-y)
                              (when-let [b (:paperboy @state)]
                                (draw-paperboy ctx b cam-x cam-y (paperboy-label @state))))
                            (when space?
